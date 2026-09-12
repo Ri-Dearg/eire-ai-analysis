@@ -84,11 +84,11 @@ Each stage is its own package, running as a sequence of commands and any stage c
 | Classify | `python -m classify` | Trains and cross-validates the classifiers |
 | Dashboard | `python -m dashboard` | Serves the Streamlit evidence explorer |
 
-**Detection.** Four detectors score every article: raw perplexity, [Fast-DetectGPT][1], [Binoculars][2] and [RADAR][3]. Outlests are scored against their own baseline, so prose and style that reads as predictable cannot masquerade as AI. RADAR is scored and reported but left out of the ensemble as RADAR is too legnth-confounded for practical use.
+**Detection.** Four detectors score every article: raw perplexity, [Fast-DetectGPT][1], [Binoculars][2] and [RADAR][3]. Outlets are scored against their own baseline, so prose and style that reads as predictable cannot masquerade as AI. RADAR is scored and reported but left out of the ensemble as RADAR is too length-confounded for practical use.
 
 **The sensitivity ladder.** 4,162 articles were generated from the corpus's own headlines by seven models, from GPT-2 through Mistral and Llama 2 up to GPT-4.1 and Claude Opus, then scored exactly like real articles for better interpretability.
 
-**Classification.** Two classifiers were trained on the generated set and cross-validated with a train/test split: TF-IDF, and a frozen DistilBERT encoder. Both beat the 0.85 F1 target set in the proposal. A DeBERTa-v3-base fine-tune was attempted and abandoned on an unresolved MPS optimiser fault; `classify/train.py` is still here.
+**Classification.** Two classifiers were trained on the generated set and cross-validated: TF-IDF, and a frozen DistilBERT encoder. Both beat the 0.85 F1 target set in the proposal. A DeBERTa-v3-base fine-tune was attempted and abandoned on an unresolved MPS optimiser fault; `classify/train.py` is still here.
 
 ## The Dashboard
 
