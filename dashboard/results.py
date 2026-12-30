@@ -1,20 +1,18 @@
-# ruff: noqa: RUF001  (en dashes and minus signs are intentional in labels)
-"""Reporting pages: effect sizes, calibration, prevalence, generation, classifier."""
+"""Reporting pages: effects, detector limits, calibration, test articles, classifier."""
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
-import numpy as np
 import pandas as pd
 import streamlit as st
 
-from dashboard import theming
-from dashboard.filters import VIEW_LABEL, pick_view
+from dashboard import charts, theming
 from dashboard.sources import source
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from dashboard.filters import Filters
 
 PRIMARY_EFFECTS = source('detection/primary_effects.csv')
@@ -23,34 +21,36 @@ BAND_TPR = source('detection/tpr_by_band.csv')
 GENERATED_IRISH = source('generation/generated_irish_ai.csv')
 GENERATED_FRONTIER = source('generation/generated_frontier_ai.csv')
 
-CLASSIFIER_REPORTS = (
-    source('classify/crossval_report.csv'),
-    source('classify/frozen_report.csv'),
-    source('classify/baseline_report.csv'),
-)
+ENSEMBLE_RECALL = source('detection/tpr_irish_register.csv')
+PREVALENCE = source('classify/corpus_prevalence_report.csv')
+CLASSIFIER_REPORT = source('classify/crossval_report.csv')
 
 # Tables written once per false-positive target. The sidebar control picks the suffix.
-HEADLINE_STEM = 'headline_adjusted'
 SANITY_STEM = 'sanity_pre_fpr'
 RULES_STEM = 'rule_comparison'
 
 MATERIALITY: Final = theming.MATERIALITY
-# Cell value above which heatmap annotations need dark ink to stay legible.
-HEATMAP_INK_FLIP: Final = 0.6
+BOUNDARY_YEAR: Final = 2022
+STRICT_FPR: Final = 0.01
+PUBLIC_MODEL_LABEL: Final = {
+    'GPT_4-o': 'GPT-4o',
+    'gemma-2-9b': 'Gemma 2',
+    'llama-8B': 'Llama 8B',
+    'mistral-7B': 'Mistral 7B',
+    'qwen-2-72B': 'Qwen 2',
+    'yi-large': 'Yi Large',
+}
+LADDER_COLUMNS: Final = ('outlet', 'model')
 
-# The Irish-register generation ladder: five open-weight models plus two frontier
-LADDER_TARGET_PER_MODEL: Final = 600
-LADDER_MODELS: Final = (
-    'gpt2-large',
-    'gptneo-1.3b',
-    'llama2-7b',
-    'mistral-7b',
-    'qwen2.5-7b',
-    'gpt-4.1',
-    'claude-opus-4-6',
-)
-
-LADDER_COLUMNS: Final = ('id', 'outlet', 'model', 'era', 'period', 'word_count')
+ENSEMBLE: Final = 'Detector ensemble'
+CLASSIFIER: Final = 'Trained classifier'
+RULE_LABEL: Final = {
+    'maj_bino_fdg_perp': 'Two of three agree',
+    'maj_bino_fdg_radar': 'Two agree, with RADAR',
+    'any1_bino_fdg_perp': 'Any one flags it',
+    'fastdetectgpt_only': 'Fast-DetectGPT does',
+    'perplexity_only': 'Perplexity does',
+}
 
 
 # ---------- LOADING ----------
@@ -90,22 +90,6 @@ def read_for_fpr(stem: str, filters: Filters) -> pd.DataFrame | None:
     return read(source(f'detection/{stem}_{filters.suffix}.csv'))
 
 
-def awaiting(title: str, produced_by: str, shows: str) -> None:
-    """Render a placeholder in place of a panel whose data has not arrived.
-
-    Args:
-        title (str): What the panel will show.
-        produced_by (str): The command or step that produces the data.
-        shows (str): One line on why the panel is worth having.
-
-    """
-    with st.container(border=True):
-        st.markdown(f'#### {title}')
-        st.caption(shows)
-        st.code(produced_by, language='bash')
-        st.caption('_Awaiting data — this panel fills in automatically once it exists._')
-
-
 def _empty(message: str) -> None:
     """Explain that the current filter selection leaves a panel with nothing to draw.
 
@@ -121,134 +105,106 @@ def _empty(message: str) -> None:
 
 # ---------- EFFECT SIZES ----------
 def panel_primary(effects: pd.DataFrame) -> None:
-    """Show the pre-specified primary as headline metrics.
+    """Show the pre-specified primary, which no filter changes.
 
     Args:
-        effects (pd.DataFrame): The effects table, already filtered.
+        effects (pd.DataFrame): The whole effects table.
 
     """
-    primary = effects[effects['is_primary']]
-    if primary.empty:
-        _empty(
-            'the primary is Fast-DetectGPT over the post period, so keep that '
-            'detector selected and the period on **both** or **post**.'
-        )
-        return
-    row = primary.iloc[0]
-    columns = st.columns(4)
+    row = effects[effects['is_primary']].iloc[0]
+    columns = st.columns([1, 1.6, 1])
     columns[0].metric("Cliff's δ", f'{row.delta:+.3f}')
-    columns[1].metric('95% CI', f'{row.ci_low:+.3f} … {row.ci_high:+.3f}')
-    columns[2].metric('p (Mann-Whitney)', f'{row.p_value:.4f}')
-    columns[3].metric('Material (|δ| ≥ 0.15)', 'yes' if row.material else 'no')
+    columns[1].metric('95% interval', f'{row.ci_low:+.3f} to {row.ci_high:+.3f}')
+    columns[2].metric('Big enough to matter', 'yes' if row.material else 'no')
     st.caption(
-        f'Fast-DetectGPT · post-ChatGPT · counter-consensus (n = {row.n_treatment:,}) '
-        f'against legacy (n = {row.n_control:,}) · no length floor. '
-        'Positive δ means counter-consensus outlets score more AI-like. '
-        'This row is fixed by the specification and does not move with the sidebar.'
+        f'Fast-DetectGPT scores after ChatGPT: The Liberal and Gript '
+        f'({row.n_treatment:,} articles) against RTÉ and the Irish Examiner '
+        f'({row.n_control:,}), compared with a Mann-Whitney test '
+        f'(p = {row.p_value:.2f}). This was chosen before the results were seen, so '
+        'the filters do not change it.'
     )
 
 
 def panel_forest(effects: pd.DataFrame) -> None:
-    """Plot every category-level contrast as an interval chart.
+    """Plot the category comparison for each detector, before and after ChatGPT.
 
     Args:
         effects (pd.DataFrame): The effects table, already filtered.
 
     """
-    rows = effects[
-        (effects['family'] == 'category')
-        & (effects['scope'].isin(['all', 'band_pooled']))
-    ].copy()
+    rows = effects[(effects['family'] == 'category') & (effects['scope'] == 'all')].copy()
     if rows.empty:
-        _empty('no category-level contrast survives the detector and period selection.')
+        _empty('try another detector or period.')
         return
-    rows['label'] = (
-        rows['detector'].map(theming.DETECTOR_LABEL)
-        + ' · '
-        + rows['period'].str.upper()
-        + rows['scope'].map({'band_pooled': ' · pooled bands', 'all': ''}).fillna('')
+    rows['order'] = rows['period'].map({'pre': 0, 'post': 1})
+    rows = rows.sort_values(['detector', 'order'])
+    charts.intervals(
+        pd.DataFrame(
+            {
+                'row': rows['detector'].map(theming.DETECTOR_LABEL)
+                + ', '
+                + rows['period'].map({'pre': 'before', 'post': 'after'}),
+                'value': rows['delta'],
+                'low': rows['ci_low'],
+                'high': rows['ci_high'],
+            }
+        ),
+        x_title="Cliff's δ",
+        limits=(-MATERIALITY, MATERIALITY),
     )
-    rows = rows.sort_values(['detector', 'period', 'scope'])
-    figure, axis = theming.figure(height=0.42 * len(rows) + 1.2)
-    positions = np.arange(len(rows))
-    errors = np.vstack(
-        [
-            (rows['delta'] - rows['ci_low'].fillna(rows['delta'])).to_numpy(),
-            (rows['ci_high'].fillna(rows['delta']) - rows['delta']).to_numpy(),
-        ]
+    st.caption(
+        'To the right of zero, The Liberal and Gript score as more AI-like. The dashed '
+        f'lines mark ±{MATERIALITY}, the size treated as big enough to '
+        'matter. The largest gaps are from **before** ChatGPT, so this comparison picks '
+        'up differences in writing style.'
     )
-    axis.errorbar(
-        rows['delta'],
-        positions,
-        xerr=np.abs(errors),
-        fmt='o',
-        capsize=3,
-        color=theming.ink()['accent'],
-    )
-    theming.materiality_guides(axis)
-    axis.set_yticks(positions)
-    axis.set_yticklabels(rows['label'], fontsize=9)
-    axis.invert_yaxis()
-    axis.set_xlabel("Cliff's δ  (dotted: materiality threshold)")
-    theming.show(figure)
 
 
 def panel_bands(effects: pd.DataFrame, filters: Filters) -> None:
-    """Plot the co-primary: the same contrast within each length band.
+    """Plot the same comparison within each length band.
 
     Args:
         effects (pd.DataFrame): The effects table, already filtered.
         filters (Filters): The active filter state.
 
     """
+    scopes = {f'band_{band}': label for band, label in theming.BAND_LABEL.items()}
     rows = effects[
         (effects['family'] == 'category')
         & (effects['period'] == 'post')
-        & effects['scope'].str.startswith('band_')
-        & (effects['scope'] != 'band_pooled')
-    ]
+        & effects['scope'].isin(scopes)
+    ].copy()
     if rows.empty:
-        _empty('the co-primary is written for the post period only.')
+        _empty('try another detector.')
         return
-    detectors = [d for d in filters.ordered_detectors() if d in set(rows['detector'])]
-    if not detectors:
-        _empty('none of the selected detectors has band rows.')
-        return
-    figure, axis = theming.figure(height=4.2)
-    bands = sorted(
-        rows['scope'].unique(), key=lambda name: int(name.split('_')[1].split('-')[0])
-    )
+    rows['order'] = rows['scope'].map(list(scopes).index)
+    rows = rows.sort_values('order')
     colours = theming.detector_colours()
-    width = 0.8 / len(detectors)
-    for index, detector in enumerate(detectors):
-        subset = rows[rows['detector'] == detector].set_index('scope').reindex(bands)
-        axis.bar(
-            np.arange(len(bands)) + index * width,
-            subset['delta'],
-            width=width,
-            label=theming.DETECTOR_LABEL[detector],
-            color=colours[detector],
-        )
-    theming.materiality_guides(axis, vertical=False)
-    axis.set_xticks(np.arange(len(bands)) + width * (len(detectors) - 1) / 2)
-    axis.set_xticklabels([band.removeprefix('band_') for band in bands])
-    axis.set_xlabel('length band (words)')
-    axis.set_ylabel("Cliff's δ")
-    axis.legend(fontsize=9)
-    theming.show(figure)
+    charts.columns(
+        pd.DataFrame(
+            {
+                'column': rows['scope'].map(scopes),
+                'series': rows['detector'].map(theming.DETECTOR_LABEL),
+                'value': rows['delta'],
+            }
+        ),
+        {theming.DETECTOR_LABEL[d]: colours[d] for d in filters.ordered_detectors()},
+        x_title='Article length',
+        y_title="Cliff's δ",
+        limits=(-MATERIALITY, MATERIALITY),
+    )
     st.caption(
-        'The pooled band estimate can disagree in sign with the unstratified primary. '
-        'That is composition, not contradiction — the length mix itself moved across '
-        'the period boundary.'
+        'After ChatGPT only. The gap changes with article length, so an overall figure '
+        'depends partly on how long the articles are.'
     )
 
 
 def panel_year_trend(effects: pd.DataFrame, filters: Filters) -> None:
-    """Plot the category contrast year by year, across the period boundary.
+    """Plot the category comparison year by year, on both sides of ChatGPT.
 
     Args:
         effects (pd.DataFrame): The effects table, filtered on detector and outlet
-            but **not** on period: the trajectory spans the boundary by construction.
+            but **not** on period: the years span the boundary by construction.
         filters (Filters): The active filter state.
 
     """
@@ -256,44 +212,41 @@ def panel_year_trend(effects: pd.DataFrame, filters: Filters) -> None:
         effects['scope'].str.fullmatch(r'year_\d{4}')
         & effects['family'].isin(['category', 'pre_year'])
     ].copy()
-    if rows.empty:
-        _empty('no year rows for the selected detectors.')
-        return
     rows['year'] = rows['scope'].str.removeprefix('year_').astype(int)
-    figure, axis = theming.figure(width=9.5, height=4.6)
+    # December 2022 is its own row after the release: one month, a few hundred articles.
+    december = (rows['period'] == 'post') & (rows['year'] == BOUNDARY_YEAR)
+    left_out = rows[december]
+    rows = rows[~december]
+    if rows.empty:
+        _empty('try another detector.')
+        return
     colours = theming.detector_colours()
-    for detector in filters.ordered_detectors():
-        series = rows[rows['detector'] == detector].sort_values('year')
-        if series.empty:
-            continue
-        axis.plot(
-            series['year'],
-            series['delta'],
-            marker='o',
-            label=theming.DETECTOR_LABEL[detector],
-            color=colours[detector],
+    charts.lines(
+        pd.DataFrame(
+            {
+                'x': rows['year'],
+                'y': rows['delta'],
+                'series': rows['detector'].map(theming.DETECTOR_LABEL),
+            }
+        ),
+        {theming.DETECTOR_LABEL[d]: colours[d] for d in filters.ordered_detectors()},
+        y_title="Cliff's δ",
+        fmt='+.2f',
+        limits=(-MATERIALITY, MATERIALITY),
+    )
+    if not left_out.empty:
+        first = left_out.iloc[0]
+        st.caption(
+            "2019 is low because The Liberal's articles from that year score far below "
+            'its later ones. That also lowers the “gap before” in the table, so part of '
+            'the change comes from one year. 2022 runs up to the release of ChatGPT. The '
+            f'month after it ({first.n_treatment + first.n_control:,} articles) is too '
+            'short to compare, so it is left out.'
         )
-    axis.axvline(2022.5, color=theming.ink()['muted'], linestyle='--', linewidth=1)
-    axis.text(
-        2022.6,
-        axis.get_ylim()[1] * 0.92,
-        'ChatGPT',
-        fontsize=8,
-        color=theming.ink()['muted'],
-    )
-    theming.materiality_guides(axis, vertical=False)
-    axis.set_xlabel('year')
-    axis.set_ylabel("Cliff's δ (counter-consensus vs legacy)")
-    axis.legend(fontsize=9)
-    theming.show(figure)
-    st.caption(
-        'The period control does not narrow this panel: the trajectory is only '
-        'readable across the boundary.'
-    )
 
 
 def panel_outlet_trend(effects: pd.DataFrame, filters: Filters) -> None:
-    """Plot each outlet against its own pre-ChatGPT baseline, year by year.
+    """Plot each outlet against its own pre-ChatGPT writing, year by year.
 
     Args:
         effects (pd.DataFrame): The effects table, filtered on detector and outlet.
@@ -303,50 +256,45 @@ def panel_outlet_trend(effects: pd.DataFrame, filters: Filters) -> None:
     rows = effects[
         (effects['family'] == 'outlet') & effects['scope'].str.fullmatch(r'year_\d{4}')
     ].copy()
-    if rows.empty:
-        awaiting(
-            'Per-outlet trajectories',
-            'python -m calibrate.analyse',
-            'Each outlet against its own pre-ChatGPT baseline — the decomposition that '
-            'stops the category aggregate being read as adoption.',
-        )
-        return
-    rows['year'] = rows['scope'].str.removeprefix('year_').astype(int)
-    choices = filters.ordered_detectors()
     detector = st.selectbox(
         'Detector',
-        choices,
+        filters.ordered_detectors(),
         format_func=theming.DETECTOR_LABEL.get,
         key='outlet_trend_detector',
     )
-    figure, axis = theming.figure(width=9.5, height=4.6)
+    rows = rows[rows['detector'] == detector]
+    rows['year'] = rows['scope'].str.removeprefix('year_').astype(int)
+    rows = rows[rows['year'] > BOUNDARY_YEAR]
+    if rows.empty:
+        _empty('try another detector or outlet.')
+        return
     colours = theming.palette()
-    for outlet in filters.outlets:
-        series = rows[
-            (rows['outlet'] == outlet) & (rows['detector'] == detector)
-        ].sort_values('year')
-        if series.empty:
-            continue
-        axis.plot(
-            series['year'],
-            series['delta'],
-            marker='o',
-            label=theming.OUTLET_LABEL[outlet],
-            color=colours[outlet],
-        )
-    theming.materiality_guides(axis, vertical=False)
-    axis.set_xlabel('year')
-    axis.set_ylabel("Cliff's δ vs the outlet's own pre-period")
-    axis.legend(fontsize=9)
-    theming.show(figure)
+    labels = theming.OUTLET_LABEL
+    charts.lines(
+        pd.DataFrame(
+            {
+                'x': rows['year'],
+                'y': rows['delta'],
+                'series': rows['outlet'].map(labels),
+            }
+        ),
+        {labels[outlet]: colours[outlet] for outlet in theming.OUTLETS},
+        y_title="Cliff's δ",
+        fmt='+.2f',
+        dashed=[labels[o] for o in theming.OUTLETS if theming.CATEGORY[o] == 'legacy'],
+        limits=(-MATERIALITY, MATERIALITY),
+        mark_chatgpt=False,
+        first_year=BOUNDARY_YEAR + 1,
+    )
     st.caption(
-        'Within-outlet, so the sampling and curation asymmetries between outlets cannot '
-        'contaminate it: the same rules applied to both sides of each contrast.'
+        'Zero means the outlet writes as it did before ChatGPT, by this detector. '
+        'Comparing an outlet with itself avoids any difference in how the outlets were '
+        'collected.'
     )
 
 
 def panel_did(effects: pd.DataFrame, filters: Filters) -> None:
-    """Show the difference-in-differences table on the 2026 basis.
+    """Show how far the gap moved from before ChatGPT to 2026, with and without wire copy.
 
     Args:
         effects (pd.DataFrame): The effects table, filtered on detector and outlet
@@ -354,106 +302,54 @@ def panel_did(effects: pd.DataFrame, filters: Filters) -> None:
         filters (Filters): The active filter state.
 
     """
+    deltas = effects[effects['family'].isin(['category', 'sensitivity'])].set_index(
+        ['family', 'detector', 'period', 'scope']
+    )['delta']
     records = []
-    category = effects[effects['family'] == 'category']
     for detector in filters.ordered_detectors():
-        rows = category[category['detector'] == detector]
-        base = rows[(rows['period'] == 'pre') & (rows['scope'] == 'all')]
-        recent = rows[rows['scope'] == 'year_2026']
-        if base.empty or recent.empty:
+        before = deltas.get(('category', detector, 'pre', 'all'))
+        latest = deltas.get(('category', detector, 'post', 'year_2026'))
+        wire_before = deltas.get(('sensitivity', detector, 'pre', 'all'))
+        wire_latest = deltas.get(('sensitivity', detector, 'post', 'year_2026'))
+        if None in {before, latest, wire_before, wire_latest}:
             continue
-        pre_delta = float(base.iloc[0]['delta'])
-        latest = float(recent.iloc[0]['delta'])
         records.append(
             {
-                'detector': theming.DETECTOR_LABEL[detector],
-                'PRE δ': round(pre_delta, 3),
-                '2026 δ': round(latest, 3),
-                'DiD (2026 − PRE)': round(latest - pre_delta, 3),
-                'material': abs(latest - pre_delta) >= MATERIALITY,
+                'Detector': theming.DETECTOR_LABEL[detector],
+                'Gap before': before,
+                'Gap in 2026': latest,
+                'Change': latest - before,
+                'Change, no wire copy': wire_latest - wire_before,
+                'Big enough to matter': 'yes'
+                if min(abs(latest - before), abs(wire_latest - wire_before))
+                >= MATERIALITY
+                else 'no',
             }
         )
     if not records:
-        _empty(
-            'the difference-in-differences needs the category rows for the '
-            'selected detectors.'
-        )
+        _empty('try another detector.')
         return
-    st.dataframe(pd.DataFrame(records), width='stretch', hide_index=True)
-    st.caption(
-        'The difference on record is **2026 δ − PRE δ**, not post minus pre: a '
-        'four-year post cell averages a time-varying effect away.'
+    table = pd.DataFrame(records)
+    st.dataframe(
+        table,
+        width='stretch',
+        hide_index=True,
+        column_config={
+            name: st.column_config.NumberColumn(name, format='%+.3f')
+            for name in table.columns[1:-1]
+        },
     )
-
-
-def panel_sensitivity(effects: pd.DataFrame, filters: Filters) -> None:
-    """Show the non-wire sensitivity rows against their headline counterparts.
-
-    The sensitivity family carries both a ``pre`` and a ``post`` row for the same
-    scope, so the join onto the headline must key on period as well as scope --
-    matching on scope alone silently compares the pre-period non-wire estimate against
-    the post-period headline.
-
-    Args:
-        effects (pd.DataFrame): The effects table, filtered on detector and outlet.
-        filters (Filters): The active filter state.
-
-    """
-    rows = effects[effects['family'] == 'sensitivity'].copy()
-    if rows.empty:
-        _empty('no sensitivity rows for the selected detectors.')
-        return
-    headline = effects[effects['family'] == 'category'].set_index(
-        ['detector', 'period', 'scope']
-    )['delta']
-    keys = list(zip(rows['detector'], rows['period'], rows['scope'], strict=True))
-    rows['headline'] = [headline.get(key, np.nan) for key in keys]
-    display = pd.DataFrame(
-        {
-            'detector': rows['detector'].map(theming.DETECTOR_LABEL),
-            'period': rows['period'],
-            'scope': rows['scope'],
-            'δ (wire excluded)': rows['delta'].round(3),
-            'δ (all articles)': rows['headline'].round(3),
-            'shift': (rows['delta'] - rows['headline']).round(3),
-            'n': rows['n_treatment'] + rows['n_control'],
-        }
-    ).sort_values(['detector', 'period', 'scope'])
-    st.dataframe(display, width='stretch', hide_index=True)
-
-    # The comparison that matters is whether the headline difference-in-differences
-    # survives wire exclusion, not whether any single cell moves.
-    records = []
-    for detector in filters.ordered_detectors():
-        cells = rows[rows['detector'] == detector].set_index(['period', 'scope'])
-        if ('pre', 'all') not in cells.index or ('post', 'year_2026') not in cells.index:
-            continue
-        pre = float(cells.loc[('pre', 'all'), 'delta'])
-        recent = float(cells.loc[('post', 'year_2026'), 'delta'])
-        head_pre = headline.get((detector, 'pre', 'all'), np.nan)
-        head_recent = headline.get((detector, 'post', 'year_2026'), np.nan)
-        records.append(
-            {
-                'detector': theming.DETECTOR_LABEL[detector],
-                'DiD (wire excluded)': round(recent - pre, 3),
-                'DiD (all articles)': round(head_recent - head_pre, 3),
-                'still material': abs(recent - pre) >= MATERIALITY,
-            }
-        )
-    if records:
-        st.dataframe(pd.DataFrame(records), width='stretch', hide_index=True)
     st.caption(
-        'Wire copy is flagged and reported, never dropped from the headline — that is '
-        'one of the three mitigations committed to in the Interim Report. RTÉ runs 34% '
-        'wire and the Examiner 18%, so this bounds how much of the contrast agency '
-        'copy could be carrying. The second table is the test that matters: whether '
-        'the difference-in-differences survives wire exclusion.'
+        'The gap is between The Liberal and Gript on one side and RTÉ and the Irish '
+        'Examiner on the other. Wire copy comes from news agencies: it is 34% of the '
+        "RTÉ articles and 17% of the Examiner's, so the last check is whether the change "
+        'survives without it.'
     )
 
 
 # ---------- CALIBRATION ----------
 def panel_thresholds(calibration: pd.DataFrame, filters: Filters) -> None:
-    """Show the fitted per-outlet thresholds and the FPR they actually realised.
+    """Show the fitted per-outlet thresholds and how they performed.
 
     Args:
         calibration (pd.DataFrame): The calibration report, already filtered.
@@ -461,84 +357,75 @@ def panel_thresholds(calibration: pd.DataFrame, filters: Filters) -> None:
 
     """
     if calibration.empty:
-        _empty('no calibration rows for the selected detectors and outlets.')
+        _empty('try another detector or outlet.')
         return
+    order = pd.DataFrame(
+        {
+            'detector': calibration['detector'].map(theming.ALL_DETECTORS.index),
+            'outlet': calibration['outlet'].map(theming.OUTLETS.index),
+        }
+    ).sort_values(['detector', 'outlet'])
+    calibration = calibration.loc[order.index]
     display = pd.DataFrame(
         {
-            'detector': calibration['detector'].map(theming.DETECTOR_LABEL),
-            'outlet': calibration['outlet'].map(theming.OUTLET_LABEL),
-            'threshold': calibration['threshold'].round(4),
-            'n (anchor)': calibration['n_human'],
-            'FPR realised': calibration['fpr_realised'].round(4),
-            'TPR (all generators)': calibration['tpr'].round(4),
+            'Detector': calibration['detector'].map(theming.DETECTOR_LABEL),
+            'Outlet': calibration['outlet'].map(theming.OUTLET_LABEL),
+            'Threshold': calibration['threshold'],
+            'Human articles': calibration['n_human'],
+            'Human flagged': 100 * calibration['fpr_realised'],
+            'AI caught': 100 * calibration['tpr'],
         }
     )
-    st.dataframe(display, width='stretch', hide_index=True)
+    st.dataframe(
+        display,
+        width='stretch',
+        height='content',
+        hide_index=True,
+        column_config={
+            'Threshold': st.column_config.NumberColumn(format='%.3f'),
+            'Human articles': st.column_config.NumberColumn(format='localized'),
+            'Human flagged': st.column_config.NumberColumn(format='%.1f%%'),
+            'AI caught': st.column_config.NumberColumn(format='%.0f%%'),
+        },
+    )
     st.caption(
-        f'Thresholds fitted per outlet on its held-out human anchor at a '
-        f'{filters.fpr_target:.0%} target, then applied unchanged to the corpus. '
-        'Fitting per outlet is what stops a house style being read as AI.'
+        'Each threshold is set on human articles from that outlet, kept apart from the '
+        f'main set, so that {filters.fpr_target:.0%} are flagged by mistake. Setting it '
+        'per outlet stops a house style being read as AI. The AI articles in the last '
+        'column are from a public dataset in a New York Times style.'
     )
 
 
 def panel_band_tpr(bands: pd.DataFrame, filters: Filters) -> None:
-    """Show detector sensitivity by article length, which is the power picture.
+    """Show how much AI text each detector catches, by article length.
 
     Args:
         bands (pd.DataFrame): ``tpr_by_band.csv``, already filtered.
         filters (Filters): The active filter state.
 
     """
-    rows = bands[bands['estimable']].copy()
+    rows = bands[bands['estimable']]
     if rows.empty:
-        _empty('no estimable length bands for this selection.')
+        _empty('try another detector or outlet.')
         return
-    order = ['0-150', '150-300', '300-600', '600-inf']
-    present = [band for band in order if band in set(rows['band'])]
-    grid = rows.pivot_table(
-        index='detector', columns='band', values='tpr', aggfunc='mean'
-    ).reindex(columns=present)
+    grid = rows.pivot_table(index='detector', columns='band', values='tpr')
+    grid = grid[[band for band in theming.BAND_LABEL if band in grid.columns]]
     grid = grid.reindex([d for d in filters.ordered_detectors() if d in grid.index])
-    grid.index = [theming.DETECTOR_LABEL.get(name, name) for name in grid.index]
-
-    figure, axis = theming.figure(width=8.5, height=0.6 * len(grid) + 1.8)
-    image = axis.imshow(
-        grid.to_numpy(), cmap=theming.heatmap_cmap(), vmin=0, vmax=1, aspect='auto'
-    )
-    axis.set_xticks(range(grid.shape[1]))
-    axis.set_xticklabels(grid.columns, fontsize=9)
-    axis.set_yticks(range(grid.shape[0]))
-    axis.set_yticklabels(grid.index, fontsize=9)
-    for row_index in range(grid.shape[0]):
-        for column_index in range(grid.shape[1]):
-            value = grid.iloc[row_index, column_index]
-            axis.text(
-                column_index,
-                row_index,
-                '—' if pd.isna(value) else f'{value:.2f}',
-                ha='center',
-                va='center',
-                fontsize=8,
-                color='white' if pd.isna(value) or value < HEATMAP_INK_FLIP else 'black',
-            )
-    figure.colorbar(image, ax=axis, label=f'TPR at {filters.fpr_target:.0%} FPR')
-    axis.set_xlabel('article length (words)')
-    theming.show(figure)
+    grid.index = [theming.DETECTOR_LABEL[name] for name in grid.index]
+    grid.columns = [theming.BAND_LABEL[name] for name in grid.columns]
+    charts.heatmap(grid, x_title='Article length', value_title='AI caught')
 
     dropped = bands[~bands['estimable']]
     if not dropped.empty:
-        smallest = int(dropped['n_reference'].min())
         st.caption(
-            f'Warning: {len(dropped)} outlet × band cells are not estimable and are blank '
-            f'above — the thinnest holds {smallest} reference articles. The 0–150 word '
-            'band is the one that runs out: short text carries too little signal for '
-            'any of these detectors, which is exactly why the length-band co-primary '
-            'exists.'
+            'Averaged over the selected outlets. Articles under 150 words are left out: '
+            f'there are only {int(dropped["n_reference"].min())} AI articles that short '
+            'to test on.'
         )
 
 
 def panel_rules(rules: pd.DataFrame, filters: Filters) -> None:
-    """Compare the candidate ensemble decision rules on the same footing.
+    """Compare the ways of combining the detectors.
 
     Args:
         rules (pd.DataFrame): ``rule_comparison_*.csv``, already filtered.
@@ -546,66 +433,160 @@ def panel_rules(rules: pd.DataFrame, filters: Filters) -> None:
 
     """
     if rules.empty:
-        _empty('no rule rows for the selected outlets and period.')
+        _empty('try another outlet.')
         return
     summary = (
-        rules.groupby('rule')
-        .agg(
-            anchor_fpr=('anchor_fpr', 'mean'),
-            tpr_all=('tpr_all', 'mean'),
-            tpr_frontier=('tpr_frontier', 'mean'),
-            detected=('detected', 'mean'),
-            lower_bound=('lower_bound', 'mean'),
-        )
-        .reset_index()
+        rules.groupby('rule')[['anchor_fpr', 'tpr_all', 'tpr_frontier']]
+        .mean()
         .sort_values('tpr_frontier', ascending=False)
     )
-    display = summary.rename(
-        columns={
-            'rule': 'rule',
-            'anchor_fpr': 'FPR (anchor)',
-            'tpr_all': 'TPR (all generators)',
-            'tpr_frontier': 'TPR (frontier)',
-            'detected': 'detected rate',
-            'lower_bound': 'lower bound',
-        }
-    ).round(4)
-    st.dataframe(display, width='stretch', hide_index=True)
+    summary = 100 * summary
+    summary.insert(0, 'rule', [RULE_LABEL.get(name, name) for name in summary.index])
+    st.dataframe(
+        summary,
+        width='stretch',
+        hide_index=True,
+        column_config={
+            'rule': st.column_config.TextColumn('Flag an article when'),
+            'anchor_fpr': st.column_config.NumberColumn('Human flagged', format='%.1f%%'),
+            'tpr_all': st.column_config.NumberColumn('AI caught', format='%.0f%%'),
+            'tpr_frontier': st.column_config.NumberColumn(
+                'GPT-4o caught', format='%.1f%%'
+            ),
+        },
+    )
     st.caption(
-        f'Averaged over the selected outlets and periods at a '
-        f'{filters.fpr_target:.0%} target. **Read the frontier column, not the "all '
-        'generators" column.** Every rule looks strong against open-weight text and '
-        'every rule collapses against frontier text; a rule chosen on the aggregate '
-        'would be chosen on the easy cases.'
+        f'Averaged over the selected outlets at a {filters.fpr_target:.0%} target. The '
+        'three are Binoculars, Fast-DetectGPT and Perplexity, and the report uses “two '
+        'of three agree”. The RADAR version swaps it in for Perplexity. Every rule does '
+        'worse on GPT-4o, and the two that need agreement miss almost all of it. The '
+        'rules that catch more also flag more human articles.'
     )
 
 
-def panel_sanity(sanity: pd.DataFrame) -> None:
-    """Show the pre-period false-positive sanity check against target.
+def panel_sanity(sanity: pd.DataFrame, filters: Filters) -> None:
+    """Check the thresholds on articles from before ChatGPT.
 
     Args:
         sanity (pd.DataFrame): The sanity table, already filtered.
+        filters (Filters): The active filter state.
 
     """
     if sanity.empty:
-        _empty('no sanity rows for the selected outlets.')
+        _empty('try another outlet.')
         return
-    rows = sanity.copy()
-    rows['outlet'] = rows['outlet'].map(theming.OUTLET_LABEL).fillna(rows['outlet'])
-    st.dataframe(rows.round(4), width='stretch', hide_index=True)
-    st.caption(
-        'Every pre-period article predates ChatGPT, so the realised detected rate '
-        'there is a false-positive rate. All four land below target, i.e. the '
-        'thresholds are conservative — which is the same thing as saying every '
-        'prevalence figure downstream is a floor.'
+    rows = sanity.set_index('outlet').reindex(filters.outlets)
+    st.dataframe(
+        pd.DataFrame(
+            {
+                'Outlet': theming.label_outlets(list(rows.index)),
+                'Main set, before ChatGPT': 100 * rows['pre_detected'].to_numpy(),
+                'Set used for calibration': 100 * rows['ensemble_fpr_anchor'].to_numpy(),
+            }
+        ),
+        width='stretch',
+        hide_index=True,
+        column_config={
+            name: st.column_config.NumberColumn(name, format='%.2f%%')
+            for name in ('Main set, before ChatGPT', 'Set used for calibration')
+        },
+    )
+    if (rows['pre_detected'] < filters.fpr_target).all():
+        st.caption(
+            'The share of human articles flagged. Any article flagged from before '
+            'ChatGPT is counted as a mistake. Every '
+            f'outlet shown is under the {filters.fpr_target:.0%} target, so the '
+            'thresholds held up on articles they were not set on.'
+        )
+
+
+# ---------- DETECTOR LIMITS ----------
+def recall_by_generator(fpr_target: float) -> pd.DataFrame | None:
+    """Return how much of each model's writing the ensemble and the classifier catch.
+
+    Args:
+        fpr_target (float): Calibration false-positive target for the ensemble. The
+            classifier has one fixed threshold, so its figures do not move.
+
+    Returns:
+        pd.DataFrame | None: Columns ``row``, ``series`` and ``value``, oldest model
+        first, or ``None`` when either table is absent.
+
+    """
+    ensemble, classifier = read(ENSEMBLE_RECALL), read(CLASSIFIER_REPORT)
+    if ensemble is None or classifier is None:
+        return None
+    ensemble = ensemble[
+        (ensemble['detector'] == 'ensemble_majority')
+        & (ensemble['outlet'] == '(all)')
+        & (ensemble['fpr_target'] == fpr_target)
+    ].set_index('model')['tpr']
+    classifier = classifier[classifier['model'] == 'tfidf'].set_index('scope')['rate']
+    return pd.DataFrame(
+        [
+            {'row': label, 'series': series, 'value': value}
+            for model, label in theming.GENERATOR_LABEL.items()
+            for series, value in (
+                (ENSEMBLE, ensemble[model]),
+                (CLASSIFIER, classifier[f'recall:{model}']),
+            )
+        ]
     )
 
 
-# ---------- PREVALENCE ----------
+def draw_recall_by_generator(fpr_target: float) -> None:
+    """Draw the ensemble against the classifier, one pair of bars per model.
+
+    Args:
+        fpr_target (float): Calibration false-positive target for the ensemble.
+
+    """
+    recall = recall_by_generator(fpr_target)
+    if recall is None:
+        st.info('The results by model are not available.')
+        return
+    shade = theming.ink()
+    charts.bars(
+        recall,
+        {ENSEMBLE: shade['neutral'], CLASSIFIER: shade['accent']},
+        x_title='AI articles caught',
+    )
+
+
+def panel_recall(filters: Filters) -> None:
+    """Show which models' writing the detectors and the classifier catch.
+
+    Args:
+        filters (Filters): The active filter state.
+
+    """
+    draw_recall_by_generator(filters.fpr_target)
+    classifier, prevalence = read(CLASSIFIER_REPORT), read(PREVALENCE)
+    note = (
+        'The detector ensemble flags an article when two of Fast-DetectGPT, Binoculars '
+        'and Perplexity agree. '
+    )
+    if classifier is not None:
+        fixed = classifier[classifier['model'] == 'tfidf'].set_index('scope')['rate']
+        note += (
+            'The classifier wrongly flags '
+            f'{fixed["false_positive_rate:anchor"]:.1%} of human articles here. '
+        )
+    if prevalence is not None:
+        strict = prevalence[
+            (prevalence['scope'] == 'tpr') & (prevalence['fpr_target'] == STRICT_FPR)
+        ]
+        caught = (strict['value'] * strict['n']).groupby(strict['generator']).sum()
+        caught /= strict.groupby('generator')['n'].sum()
+        note += (
+            f'Held to {STRICT_FPR:.0%}, it catches {caught["gpt-4.1"]:.0%} of '
+            f'GPT-4.1 and {caught["claude-opus-4-6"]:.0%} of Claude Opus.'
+        )
+    st.caption(note)
 
 
 def panel_inversion(calibration: pd.DataFrame, filters: Filters) -> None:
-    """Plot per-generator sensitivity, where the frontier model breaks the pattern.
+    """Show each detector against each model in the public AI dataset.
 
     Args:
         calibration (pd.DataFrame): The calibration report, already filtered.
@@ -614,49 +595,29 @@ def panel_inversion(calibration: pd.DataFrame, filters: Filters) -> None:
     """
     columns = [column for column in calibration.columns if column.startswith('tpr_')]
     if not columns or calibration.empty:
-        _empty('the calibration report carries no per-generator TPR columns here.')
+        _empty('try another detector or outlet.')
         return
     means = calibration.groupby('detector')[columns].mean()
-    order = [d for d in filters.ordered_detectors() if d in means.index]
-    means = means.reindex(order)
-    means.index = [theming.DETECTOR_LABEL.get(name, name) for name in means.index]
-    means.columns = [column.removeprefix('tpr_') for column in means.columns]
-
-    figure, axis = theming.figure(width=9.5, height=0.6 * len(means) + 1.8)
-    image = axis.imshow(
-        means.to_numpy(), cmap=theming.heatmap_cmap(), vmin=0, vmax=1, aspect='auto'
-    )
-    axis.set_xticks(range(len(means.columns)))
-    axis.set_xticklabels(means.columns, rotation=30, ha='right', fontsize=9)
-    axis.set_yticks(range(len(means.index)))
-    axis.set_yticklabels(means.index, fontsize=9)
-    for row_index in range(means.shape[0]):
-        for column_index in range(means.shape[1]):
-            value = means.iloc[row_index, column_index]
-            axis.text(
-                column_index,
-                row_index,
-                f'{value:.2f}',
-                ha='center',
-                va='center',
-                fontsize=8,
-                color='white' if value < HEATMAP_INK_FLIP else 'black',
-            )
-    figure.colorbar(image, ax=axis, label=f'TPR at {filters.fpr_target:.0%} FPR')
-    theming.show(figure)
+    means = means.reindex([d for d in filters.ordered_detectors() if d in means.index])
+    means.index = [theming.DETECTOR_LABEL[name] for name in means.index]
+    means.columns = [
+        PUBLIC_MODEL_LABEL.get(column.removeprefix('tpr_'), column.removeprefix('tpr_'))
+        for column in means.columns
+    ]
+    charts.heatmap(means, x_title='Model', value_title='AI caught')
     st.caption(
-        'The GPT-4o column is the finding: the curvature detectors collapse on it '
-        'while holding 0.82–0.93 against open-weight models. Perplexity does not. '
-        'Averaged over the selected outlets.'
+        'Tested on a public set of AI articles in a New York Times style, averaged over '
+        'the selected outlets. GPT-4o is the hardest for every detector, and '
+        'Fast-DetectGPT and Binoculars miss almost all of it.'
     )
 
 
 # ---------- GENERATION ----------
-def _ladder_frame() -> pd.DataFrame | None:
-    """Load and concatenate the two generation manifests, without their text.
+def panel_ladder(filters: Filters) -> None:
+    """List the models that wrote the test articles and how many each wrote.
 
-    Returns:
-        pd.DataFrame | None: The combined manifest, or ``None`` if neither exists.
+    Args:
+        filters (Filters): The active filter state.
 
     """
     parts = [
@@ -668,253 +629,144 @@ def _ladder_frame() -> pd.DataFrame | None:
         if frame is not None
     ]
     if not parts:
-        return None
-    return pd.concat(parts, ignore_index=True)
-
-
-def panel_ladder(generated: pd.DataFrame, filters: Filters) -> None:
-    """Show the Irish-register generation ladder and where it is incomplete.
-
-    Args:
-        generated (pd.DataFrame): The combined generation manifest.
-        filters (Filters): The active filter state.
-
-    """
-    total = len(generated)
-    target = LADDER_TARGET_PER_MODEL * len(LADDER_MODELS)
-    columns = st.columns(3)
-    columns[0].metric('Generated', f'{total:,}')
-    columns[1].metric(f'Target ({len(LADDER_MODELS)} models)', f'{target:,}')
-    columns[2].metric('Complete', f'{total / target:.0%}')
-
-    scoped = generated[generated['outlet'].isin(filters.outlets)]
-    if scoped.empty:
-        _empty('the ladder has no rows for the selected outlets.')
+        st.info('The test articles are not available.')
         return
-    grid = scoped.pivot_table(
+    generated = pd.concat(parts, ignore_index=True)
+    generated = generated[generated['outlet'].isin(filters.outlets)]
+    grid = generated.pivot_table(
         index='model', columns='outlet', aggfunc='size', fill_value=0
     )
-    grid = grid.reindex(index=[m for m in LADDER_MODELS if m in grid.index])
-    grid = grid.reindex(columns=[o for o in theming.OUTLETS if o in grid.columns])
-    grid.columns = theming.label_outlets(grid.columns)
-
-    per_outlet_target = LADDER_TARGET_PER_MODEL / len(theming.OUTLETS)
-    figure, axis = theming.figure(width=8.5, height=0.5 * len(grid) + 1.8)
-    image = axis.imshow(
-        grid.to_numpy(),
-        cmap=theming.heatmap_cmap(),
-        vmin=0,
-        vmax=per_outlet_target,
-        aspect='auto',
+    grid = grid.reindex([m for m in theming.GENERATOR_LABEL if m in grid.index])
+    grid = grid[[o for o in theming.OUTLETS if o in grid.columns]]
+    grid.columns = theming.label_outlets(list(grid.columns))
+    grid['Total'] = grid.sum(axis=1)
+    grid.insert(0, 'Kind', [GENERATOR_GROUPS[name] for name in grid.index])
+    grid.index = pd.Index(
+        [theming.GENERATOR_LABEL[name] for name in grid.index], name='Model'
     )
-    axis.set_xticks(range(grid.shape[1]))
-    axis.set_xticklabels(grid.columns, rotation=20, ha='right', fontsize=9)
-    axis.set_yticks(range(grid.shape[0]))
-    axis.set_yticklabels(grid.index, fontsize=9)
-    for row_index in range(grid.shape[0]):
-        for column_index in range(grid.shape[1]):
-            value = grid.iloc[row_index, column_index]
-            axis.text(
-                column_index,
-                row_index,
-                str(value),
-                ha='center',
-                va='center',
-                fontsize=8,
-                color='black' if value > per_outlet_target * 0.6 else 'white',
-            )
-    figure.colorbar(image, ax=axis, label=f'articles (target {per_outlet_target:.0f})')
-    theming.show(figure)
-
-    if 'era' in scoped.columns:
-        st.bar_chart(scoped.groupby('era').size().rename('articles'))
-        st.caption(
-            'Model era. The open-weight rungs run 2019–2024; the 2025 and 2026 bars '
-            'are the frontier rungs, which is what lets recency be separated from '
-            'proprietary post-training.'
-        )
+    st.dataframe(grid, width='stretch')
     st.caption(
-        'Empty cells are generation gaps, not scoring gaps — every article that exists '
-        'has been scored by all four detectors.'
+        f'{len(generated):,} articles, written from real headlines from the four '
+        'outlets. The aim was 150 per outlet from each model, and a few are missing.'
     )
 
 
 # ---------- CLASSIFIER ----------
 CLASSIFIER_TARGET_F1: Final = 0.85
-# Recall bands the intervals actually separate. Point estimates order all seven
-# generators, but at n~600 only these three groups are distinguishable.
+CLASSIFIER_LABEL: Final = {'tfidf': 'TF-IDF', 'frozen': 'DistilBERT'}
 GENERATOR_GROUPS: Final = {
-    'gpt2-large': 'base',
-    'gptneo-1.3b': 'base',
-    'llama2-7b': 'instruct',
-    'mistral-7b': 'instruct',
-    'qwen2.5-7b': 'instruct',
-    'gpt-4.1': 'frontier',
-    'claude-opus-4-6': 'frontier',
+    'gpt2-large': 'Base',
+    'gptneo-1.3b': 'Base',
+    'llama2-7b': 'Instruction-tuned',
+    'mistral-7b': 'Instruction-tuned',
+    'qwen2.5-7b': 'Instruction-tuned',
+    'gpt-4.1': 'Frontier',
+    'claude-opus-4-6': 'Frontier',
 }
-GROUP_COLOURS: Final = {'base': '#d98a2b', 'instruct': '#4a9de0', 'frontier': '#e06c6c'}
 
 
-def _recall_chart(rows: pd.DataFrame) -> None:
-    """Plot per-generator recall with confidence intervals where available.
-
-    Args:
-        rows (pd.DataFrame): Rows carrying ``generator``, ``rate`` and optionally
-            ``ci_low`` / ``ci_high``.
-
-    """
-    rows = rows.assign(group=rows['generator'].map(GENERATOR_GROUPS).fillna('other'))
-    rows = rows.sort_values(['group', 'rate'])
-    figure, axis = theming.figure(width=7, height=0.45 * len(rows) + 1.4)
-
-    has_ci = {'ci_low', 'ci_high'}.issubset(rows.columns) and rows['ci_low'].notna().any()
-    errors = None
-    if has_ci:
-        errors = [
-            (rows['rate'] - rows['ci_low']).to_numpy(),
-            (rows['ci_high'] - rows['rate']).to_numpy(),
-        ]
-    axis.barh(
-        rows['generator'],
-        rows['rate'],
-        xerr=errors,
-        color=[GROUP_COLOURS.get(group, '#6b7789') for group in rows['group']],
-        error_kw={'ecolor': theming.ink()['text'], 'capsize': 3, 'lw': 1},
-    )
-    axis.set_xlim(0, 1.02)
-    axis.set_xlabel('recall (AI class)')
-    for group, colour in GROUP_COLOURS.items():
-        axis.scatter([], [], color=colour, label=group)
-    axis.legend(loc='lower left', fontsize=8, frameon=False)
-    theming.show(figure)
-
-
-def panel_classifier(report: pd.DataFrame | None) -> None:
-    """Show the supervised classifier results, or the placeholder until they exist.
+def panel_classifier(report: pd.DataFrame) -> None:
+    """Show how well the trained classifiers do.
 
     Args:
-        report (pd.DataFrame | None): The classifier report, if it exists.
+        report (pd.DataFrame): ``crossval_report.csv``.
 
     """
-    if report is None:
-        awaiting(
-            'Supervised classifier',
-            'python -m classify.dataset\npython -m classify.baseline\n'
-            'python -m classify.crossval',
-            "The Proposal's third objective: F1 ≥ 0.85 on a held-out split of the "
-            'Irish anchor against the Irish-register generated set, per-generator '
-            'recall, and the false-positive rate on human articles.',
-        )
-        return
-
-    if 'model' in report.columns:
-        chosen = st.segmented_control(
-            'Model',
-            sorted(report['model'].unique()),
-            default=min(report['model'].unique()),
+    chosen = (
+        st.segmented_control(
+            'Classifier',
+            list(CLASSIFIER_LABEL),
+            default='tfidf',
+            format_func=lambda name: CLASSIFIER_LABEL[name],
             key='classifier_model',
-            help='tfidf is the conservative instrument; frozen is the more sensitive '
-            'one, at roughly double the false-positive rate.',
+            help='The results by outlet and year use TF-IDF, which makes fewer mistakes '
+            'on human articles.',
         )
-        if chosen:
-            report = report[report['model'] == chosen]
+        or 'tfidf'
+    )
+    report = report[report['model'] == chosen].set_index('scope')
+    overall = report.loc['overall']
+    wrong = float(report.loc['false_positive_rate:anchor', 'rate'])
+    columns = st.columns(4)
+    columns[0].metric('F1 score', f'{overall["rate"]:.2f}')
+    columns[1].metric('AI caught', f'{overall["recall"]:.0%}')
+    columns[2].metric('Flags that were AI', f'{overall["precision"]:.0%}')
+    columns[3].metric('Human wrongly flagged', f'{wrong:.1%}')
+    st.caption(
+        f'The target set in the project proposal was an F1 score of '
+        f'{CLASSIFIER_TARGET_F1}. Tested on articles held back from training, half human '
+        'and half AI.'
+    )
 
-    rate = 'rate' if 'rate' in report.columns else 'recall'
-    scope = report['scope'].fillna('')
-    overall = report[scope == 'overall']
-    if not overall.empty:
-        row = overall.iloc[0]
-        f1 = row['rate'] if 'rate' in report.columns else row['f1']
-        columns = st.columns(4)
-        columns[0].metric('F1 (AI class)', f'{f1:.3f}')
-        columns[1].metric('Precision', f'{row["precision"]:.3f}')
-        columns[2].metric('Recall', f'{row["recall"]:.3f}')
-        columns[3].metric(
-            f'Target {CLASSIFIER_TARGET_F1}',
-            'met' if f1 >= CLASSIFIER_TARGET_F1 else 'not met',
-        )
-
-    recall_rows = report[scope.str.startswith('recall:')].copy()
-    if not recall_rows.empty:
-        recall_rows['generator'] = recall_rows['scope'].str.removeprefix('recall:')
-        recall_rows = recall_rows.rename(columns={rate: 'rate'})
-        _recall_chart(recall_rows)
-        st.caption(
-            'Per-generator recall, grouped by the contrasts the intervals actually '
-            'separate. **Base is separated from instruct, and frontier from instruct; '
-            'the three instruct rungs are not distinguishable from each other, and '
-            'neither are the two frontier rungs.** Read the within-group ordering as an '
-            'observation, not a gradient. Note this is the mirror image of the zero-shot '
-            'detectors, which find base models trivial and invert on frontier output.'
-        )
-
-    false_positive = report[scope.str.startswith('false_positive_rate')]
-    if not false_positive.empty:
-        value = float(false_positive.iloc[0][rate])
-        st.warning(
-            f'False-positive rate on human articles: **{value:.1%}** — roughly one in '
-            f'{round(1 / value) if value else 0} genuine articles is flagged. This model '
-            'is trained on Irish news against seven specific generators and is not a '
-            'general-purpose AI detector.'
-        )
-    st.dataframe(report.round(4), width='stretch', hide_index=True)
+    st.subheader('AI articles caught, by the model that wrote them')
+    rows = report[report.index.str.startswith('recall:')].copy()
+    rows['model'] = rows.index.str.removeprefix('recall:')
+    rows = rows.set_index('model').reindex(list(theming.GENERATOR_LABEL))
+    series = CLASSIFIER_LABEL[chosen]
+    charts.bars(
+        pd.DataFrame(
+            {
+                'row': [theming.GENERATOR_LABEL[name] for name in rows.index],
+                'series': series,
+                'value': rows['rate'].to_numpy(),
+                'low': rows['ci_low'].to_numpy(),
+                'high': rows['ci_high'].to_numpy(),
+            }
+        ),
+        {series: theming.ink()['accent']},
+        x_title='AI articles caught',
+        grouped=False,
+    )
+    st.caption(
+        'The thin lines are 95% intervals. Llama 2, Mistral and Qwen are the easiest to '
+        'catch. The two oldest models, which the ready-made detectors catch well, are '
+        'the hardest here.'
+        if chosen == 'tfidf'
+        else 'The thin lines are 95% intervals. Llama 2, Mistral and Qwen are the '
+        'easiest to catch.'
+    )
+    st.info(
+        f'About one in {round(1 / wrong)} human articles is wrongly flagged. The '
+        'classifier was trained on Irish news and seven models, so it is not a '
+        'general-purpose AI detector and should not be used to judge a single article.'
+    )
 
 
 # ---------- TIME SERIES ----------
-def panel_score_over_time(scored: pd.DataFrame, filters: Filters) -> None:
-    """Plot median detector score per outlet over time, from the scored corpus.
+def panel_score_over_time(scored: pd.DataFrame) -> None:
+    """Plot the median detector score per outlet and quarter, from the scored corpus.
 
     Args:
         scored (pd.DataFrame): The scored corpus metadata, already filtered.
-        filters (Filters): The active filter state.
 
     """
     detector = st.selectbox(
         'Detector',
-        filters.ordered_detectors(),
+        theming.ALL_DETECTORS,
         format_func=theming.DETECTOR_LABEL.get,
         key='time_series_detector',
     )
-    column = f'{detector}_score'
-    if column not in scored.columns or 'published_date' not in scored.columns:
-        st.info('The scored corpus does not carry that column.')
-        return
-    frame = scored[['outlet', 'published_date', column]].dropna().copy()
+    frame = scored[['outlet', 'published_date', f'{detector}_score']].dropna()
     if frame.empty:
-        _empty('no scored articles survive the current selection.')
+        _empty('no articles match them.')
         return
-    frame['date'] = pd.to_datetime(frame['published_date'], errors='coerce')
-    frame = frame.dropna(subset=['date'])
-    frame['quarter'] = frame['date'].dt.to_period('Q').dt.to_timestamp()
-    series = frame.pivot_table(
-        index='quarter', columns='outlet', values=column, aggfunc='median'
-    )
-    series = series.reindex(columns=[o for o in theming.OUTLETS if o in series.columns])
-
-    figure, axis = theming.figure(width=10, height=4.4)
+    dates = pd.to_datetime(frame['published_date'], errors='coerce')
+    quarter = dates.dt.to_period('Q').dt.to_timestamp().rename('x')
+    series = frame['outlet'].map(theming.OUTLET_LABEL).rename('series')
+    medians = frame[f'{detector}_score'].groupby([quarter, series]).median()
     colours = theming.palette()
-    for outlet in series.columns:
-        axis.plot(
-            series.index,
-            series[outlet],
-            label=theming.OUTLET_LABEL[outlet],
-            color=colours[outlet],
-            linewidth=1.6,
-        )
-    axis.axvline(
-        pd.Timestamp('2022-11-30'),
-        color=theming.ink()['muted'],
-        linestyle='--',
-        linewidth=1,
+    labels = theming.OUTLET_LABEL
+    charts.lines(
+        medians.rename('y').reset_index(),
+        {labels[outlet]: colours[outlet] for outlet in theming.OUTLETS},
+        y_title=f'median {theming.DETECTOR_LABEL[detector]} score',
+        fmt='.2f',
+        axis_fmt='~g',
+        dashed=[labels[o] for o in theming.OUTLETS if theming.CATEGORY[o] == 'legacy'],
     )
-    axis.set_ylabel(f'median {theming.DETECTOR_LABEL[detector]} score')
-    axis.set_xlabel('quarter')
-    axis.legend(fontsize=9)
-    theming.show(figure)
     st.caption(
-        'Raw detector scores, not calibrated probabilities, and not comparable across '
-        'detectors. The dashed line is the ChatGPT release. Unlike the reported '
-        'tables, this panel is computed live, so the length and wire filters bind.'
+        'One point per quarter. Higher means more AI-like to that detector. The scores '
+        'are not percentages, and one detector cannot be compared with another.'
     )
 
 
@@ -928,90 +780,40 @@ def page_results(filters: Filters) -> None:
     """
     effects = read(PRIMARY_EFFECTS)
     if effects is None:
-        awaiting(
-            'Effect sizes',
-            'python -m calibrate.calibrate\npython -m calibrate.analyse',
-            'The pre-specified primary, the length-band co-primary, the PRE placebo, '
-            'the year trajectory and the per-outlet decomposition.',
-        )
+        st.info('The effect sizes are not available.')
         return
     spanning = filters.by_outlet(filters.by_detector(effects))
-    scoped = filters.by_period(spanning)
 
-    st.subheader('The pre-specified primary')
-    panel_primary(scoped)
-    st.divider()
-    st.subheader('Every category contrast')
-    panel_forest(scoped)
-    st.divider()
-    st.subheader('Co-primary — by length band')
+    st.subheader('The main test, set in advance')
+    panel_primary(effects)
+    st.subheader('Every detector, before and after ChatGPT')
+    panel_forest(filters.by_period(spanning))
+    st.subheader('By article length')
     panel_bands(spanning, filters)
-    st.divider()
     st.subheader('Year by year')
     panel_year_trend(spanning, filters)
     panel_did(spanning, filters)
-    st.divider()
-    st.subheader('Each outlet against its own baseline')
+    st.subheader('Each outlet against its own writing before ChatGPT')
     panel_outlet_trend(spanning, filters)
-    st.divider()
-    st.subheader('Sensitivity — wire copy excluded')
-    panel_sensitivity(spanning, filters)
 
 
-def page_calibration(filters: Filters) -> None:
-    """Render the calibration page: thresholds, sensitivity by length, decision rules.
+def page_limits(filters: Filters) -> None:
+    """Render the page on what the detectors can and cannot catch.
 
     Args:
         filters (Filters): The active filter state.
 
     """
+    st.subheader('AI articles caught, by the model that wrote them')
+    panel_recall(filters)
     calibration = read(CALIBRATION_REPORT)
-    if calibration is None:
-        awaiting(
-            'Calibration',
-            'python -m calibrate.calibrate',
-            'Per-outlet thresholds fitted on the held-out human anchor, the '
-            'false-positive rate they realise, and the sensitivity they buy.',
-        )
-    else:
-        st.subheader('Thresholds and realised false-positive rate')
-        panel_thresholds(filters.pipeline(calibration), filters)
-        st.divider()
-
-    sanity = read_for_fpr(SANITY_STEM, filters)
-    if sanity is not None:
-        st.subheader('Pre-period false-positive check')
-        panel_sanity(filters.pipeline(sanity))
-        st.divider()
-
-    bands = read(BAND_TPR)
-    if bands is None:
-        awaiting(
-            'Sensitivity by article length',
-            'python -m calibrate.analyse',
-            'Where the design has power and where it does not: detector recall '
-            'stratified by article length.',
-        )
-    else:
-        st.subheader('Sensitivity by article length')
-        panel_band_tpr(filters.pipeline(bands), filters)
-        st.divider()
-
-    rules = read_for_fpr(RULES_STEM, filters)
-    if rules is None:
-        awaiting(
-            'Ensemble decision rules',
-            'python -m calibrate.calibrate',
-            'The candidate combination rules — majority vote, any-two, single '
-            'detector — scored on the same anchor so the choice is evidenced.',
-        )
-    else:
-        st.subheader('Ensemble decision rules')
-        panel_rules(filters.pipeline(rules), filters)
+    if calibration is not None:
+        st.subheader('Each detector by itself')
+        panel_inversion(filters.pipeline(calibration), filters)
 
 
-def page_prevalence(filters: Filters) -> None:
-    """Render the prevalence and detector-capability page.
+def page_calibration(filters: Filters) -> None:
+    """Render the calibration page: thresholds, article length, combination rules.
 
     Args:
         filters (Filters): The active filter state.
@@ -1019,54 +821,52 @@ def page_prevalence(filters: Filters) -> None:
     """
     calibration = read(CALIBRATION_REPORT)
     if calibration is not None:
-        st.subheader('Sensitivity per generator — where the design runs out of power')
-        panel_inversion(filters.pipeline(calibration), filters)
+        st.subheader('The threshold for each outlet')
+        panel_thresholds(filters.pipeline(calibration), filters)
+    sanity = read_for_fpr(SANITY_STEM, filters)
+    if sanity is not None:
+        st.subheader('Do the thresholds hold on articles from before ChatGPT?')
+        panel_sanity(filters.pipeline(sanity), filters)
+    bands = read(BAND_TPR)
+    if bands is not None:
+        st.subheader('AI articles caught, by article length')
+        panel_band_tpr(filters.pipeline(bands), filters)
+    rules = read_for_fpr(RULES_STEM, filters)
+    if rules is not None:
+        st.subheader('Ways of combining the detectors')
+        panel_rules(filters.pipeline(rules), filters)
 
 
 def page_generation(filters: Filters) -> None:
-    """Render the generation-ladder page.
+    """Render the test-article page.
 
     Args:
         filters (Filters): The active filter state.
 
     """
-    generated = _ladder_frame()
-    if generated is None:
-        awaiting(
-            'Irish-register generation ladder',
-            'jupyter notebook detect/Detect-optional/colab_generate_irish_ai_v3.ipynb',
-            'Register-matched AI text used to calibrate what a human-to-AI shift looks '
-            'like in Irish news prose.',
-        )
-        return
-    st.subheader('Ladder coverage')
-    panel_ladder(generated, filters)
+    panel_ladder(filters)
 
 
 def page_classifier(_filters: Filters) -> None:
-    """Render the supervised-classifier page.
+    """Render the trained-classifier page.
 
     Args:
-        _filters (Filters): Unused — the classifier reports carry no outlet, period or
-            detector dimension, so nothing in the sidebar can narrow them.
+        _filters (Filters): Unused: the report has no outlet, period or detector.
 
     """
-    st.subheader('Supervised classifier')
-    st.caption(
-        'The sidebar does not reach this page: the cross-validated report is written '
-        'per model and per generator, with no outlet, period or detector dimension.'
-    )
-    report = next((r for r in map(read, CLASSIFIER_REPORTS) if r is not None), None)
+    report = read(CLASSIFIER_REPORT)
+    if report is None:
+        st.info('The classifier results are not available.')
+        return
     panel_classifier(report)
 
 
-def page_time_series(scored: pd.DataFrame, filters: Filters) -> None:
+def page_time_series(scored: pd.DataFrame, _filters: Filters) -> None:
     """Render the time-series page.
 
     Args:
         scored (pd.DataFrame): The filtered scored-corpus metadata.
-        filters (Filters): The active filter state.
+        _filters (Filters): Unused: the corpus arrives already filtered.
 
     """
-    st.subheader('Detector score over time')
-    panel_score_over_time(scored, filters)
+    panel_score_over_time(scored)

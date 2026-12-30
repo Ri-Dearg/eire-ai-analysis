@@ -11,6 +11,10 @@ enableXsrfProtection = true
 [browser]
 gatherUsageStats = false
 
+[client]
+# Hides the developer items in the menu, which mean nothing to a visitor.
+toolbarMode = "viewer"
+
 # ---------------------------------------------------------------------------
 # THEME -- dark, and deliberately locked to dark.
 #
@@ -21,8 +25,8 @@ gatherUsageStats = false
 #
 # To make it switchable instead: rename [theme] below to [theme.dark], add a
 # matching [theme.light] table, and do the same for [theme.sidebar]. The
-# matplotlib panels already follow st.context.theme at runtime (see
-# dashboard/theming.py), so nothing in the Python needs changing.
+# charts already follow st.context.theme at runtime (see dashboard/theming.py), so
+# nothing in the Python needs changing.
 # ---------------------------------------------------------------------------
 
 [theme]
@@ -52,7 +56,7 @@ showSidebarBorder = true
 # Outlet identity colours, lightened for a dark ground so they keep the hue used
 # in the report figures while clearing the contrast floor. Kept in the same order
 # as dashboard.theming.OUTLETS.
-chartCategoricalColors = ["#5cc0cd", "#ff7c47", "#4a9de0", "#f26a6a", "#a06fd0", "#3fbf9c"]
+chartCategoricalColors = ["#2cb0b0", "#d98a1e", "#4488e8", "#ec4a6e"]
 
 [theme.sidebar]
 backgroundColor = "#11151d"

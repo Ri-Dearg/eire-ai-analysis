@@ -92,11 +92,12 @@ Each stage is its own package, running as a sequence of commands and any stage c
 
 ## The Dashboard
 
-A ten-panel Streamlit app reading the scored corpus and the analysis outputs. No article text or author name is loaded. It runs locally with `python -m dashboard`, and `render.yaml` deploys it to Render from the tables in `sub_data/`.
+A Streamlit app reading the scored corpus and the analysis outputs. It opens on a summary of the findings, and each page behind it holds one part of the evidence. No article text or author name is loaded. It runs locally with `python -m dashboard`, and `render.yaml` deploys it to Render from the tables in `sub_data/`.
 
-- **Corpus** — composition, length and wire share; score distributions; trends over time; a filterable article table.
-- **Findings** — effect sizes, a divergence page covering trajectory and drift controls, and a raw side-by-side comparison.
-- **Method** — calibration, prevalence bounds, the generation ladder and classifier performance.
+- **Summary** — the three findings in plain words, what they cannot show, and what the terms mean.
+- **Findings** — a divergence page covering trajectory and drift controls, what the detectors miss, and effect sizes.
+- **Articles** — composition, length and wire share; score distributions; trends over time; a raw side-by-side comparison; a filterable article table.
+- **Method** — calibration, the generation ladder and classifier performance.
 
 ## Technologies Used
 

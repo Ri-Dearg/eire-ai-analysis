@@ -1,11 +1,10 @@
-"""Shared vocabulary and theme plumbing for every dashboard panel."""
+# ruff: noqa: RUF001  (en dashes are intentional in labels)
+"""Shared vocabulary and colours for every dashboard panel."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final
 
-import matplotlib as mpl
-import matplotlib.pyplot as plt
 import streamlit as st
 
 if TYPE_CHECKING:
@@ -25,6 +24,12 @@ CATEGORY: Final = {
     'the_liberal': 'counter-consensus',
     'gript': 'counter-consensus',
 }
+PERIOD_LABEL: Final = {'pre': 'Before ChatGPT', 'post': 'After ChatGPT'}
+CHATGPT_RELEASE: Final = '2022-11-30'
+CATEGORY_LABEL: Final = {
+    'legacy': 'RTÉ and Irish Examiner',
+    'counter-consensus': 'The Liberal and Gript',
+}
 
 # Report-figure hues (light) and their lightened dark-ground counterparts.
 PALETTE_LIGHT: Final = {
@@ -33,11 +38,12 @@ PALETTE_LIGHT: Final = {
     'the_liberal': '#1d72bd',
     'gript': '#df4949',
 }
+# These four stay distinct under the common kinds of colour blindness.
 PALETTE_DARK: Final = {
-    'rte': '#5cc0cd',
-    'irish_examiner': '#ff7c47',
-    'the_liberal': '#4a9de0',
-    'gript': '#f26a6a',
+    'rte': '#2cb0b0',
+    'irish_examiner': '#d98a1e',
+    'the_liberal': '#4488e8',
+    'gript': '#ec4a6e',
 }
 
 REPORTED_DETECTORS: Final = ('fastdetectgpt', 'binoculars', 'perplexity')
@@ -49,16 +55,34 @@ DETECTOR_LABEL: Final = {
     'radar': 'RADAR',
 }
 DETECTOR_COLOUR_LIGHT: Final = {
-    'fastdetectgpt': '#2c3e50',
-    'binoculars': '#8e44ad',
+    'fastdetectgpt': '#2474b5',
+    'binoculars': '#b5651d',
     'perplexity': '#16a085',
     'radar': '#95a5a6',
 }
 DETECTOR_COLOUR_DARK: Final = {
-    'fastdetectgpt': '#7fa8c9',
-    'binoculars': '#b98ad6',
-    'perplexity': '#3fbf9c',
+    'fastdetectgpt': '#3a96e0',
+    'binoculars': '#d98324',
+    'perplexity': '#1fa97c',
     'radar': '#8b95a3',
+}
+
+# The seven models that wrote the test articles, oldest first.
+GENERATOR_LABEL: Final = {
+    'gpt2-large': 'GPT-2 (2019)',
+    'gptneo-1.3b': 'GPT-Neo (2021)',
+    'llama2-7b': 'Llama 2 (2023)',
+    'mistral-7b': 'Mistral (2023)',
+    'qwen2.5-7b': 'Qwen 2.5 (2024)',
+    'gpt-4.1': 'GPT-4.1 (2025)',
+    'claude-opus-4-6': 'Claude Opus (2026)',
+}
+
+BAND_LABEL: Final = {
+    '0-150': 'Under 150 words',
+    '150-300': '150–300 words',
+    '300-600': '300–600 words',
+    '600-inf': 'Over 600 words',
 }
 
 MATERIALITY: Final = 0.15
@@ -132,87 +156,6 @@ def ink() -> dict[str, str]:
 
     """
     return _INK_DARK if is_dark() else _INK_LIGHT
-
-
-def heatmap_cmap() -> str:
-    """Return the sequential colormap that reads on the active ground.
-
-    Returns:
-        str: A matplotlib colormap name.
-
-    """
-    return 'viridis' if is_dark() else 'YlGnBu'
-
-
-def apply_matplotlib() -> None:
-    """Point matplotlib's rcParams at the active Streamlit theme.
-
-    Figure and axes patches are left transparent so the Streamlit background shows
-    through; only the ink is set. Call once per script run, before any panel draws.
-    """
-    shade = ink()
-    mpl.rcParams.update(
-        {
-            'figure.facecolor': 'none',
-            'figure.edgecolor': 'none',
-            'savefig.facecolor': 'none',
-            'axes.facecolor': 'none',
-            'axes.edgecolor': shade['axis'],
-            'axes.labelcolor': shade['text'],
-            'axes.titlecolor': shade['text'],
-            'axes.grid': False,
-            'text.color': shade['text'],
-            'xtick.color': shade['muted'],
-            'ytick.color': shade['muted'],
-            'grid.color': shade['grid'],
-            'legend.frameon': False,
-            'legend.labelcolor': shade['text'],
-            'font.size': 10,
-        }
-    )
-
-
-def figure(*, width: float = 9.0, height: float = 4.2) -> tuple[plt.Figure, plt.Axes]:
-    """Create a figure and axes with the house spine treatment already applied.
-
-    Args:
-        width (float): Figure width in inches.
-        height (float): Figure height in inches.
-
-    Returns:
-        tuple[plt.Figure, plt.Axes]: The new figure and its axes.
-
-    """
-    fig, axis = plt.subplots(figsize=(width, height))
-    axis.spines[['top', 'right']].set_visible(False)
-    return fig, axis
-
-
-def show(fig: plt.Figure) -> None:
-    """Render a figure and close it.
-
-    Args:
-        fig (plt.Figure): The figure to draw.
-
-    """
-    fig.tight_layout()
-    st.pyplot(fig, width='stretch')
-    plt.close(fig)
-
-
-def materiality_guides(axis: plt.Axes, *, vertical: bool = True) -> None:
-    """Draw the zero line and the two materiality thresholds on an effect axis.
-
-    Args:
-        axis (plt.Axes): Axis to draw on.
-        vertical (bool): Whether the effect size is on the x-axis.
-
-    """
-    shade = ink()
-    line = axis.axvline if vertical else axis.axhline
-    line(0, color=shade['muted'], linewidth=1)
-    for bound in (-MATERIALITY, MATERIALITY):
-        line(bound, color=shade['warn'], linestyle=':', linewidth=1)
 
 
 def label_outlets(names: Iterator[str] | list[str]) -> list[str]:
