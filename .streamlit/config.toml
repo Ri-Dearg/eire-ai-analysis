@@ -1,0 +1,61 @@
+# Shared Streamlit settings. Render overrides port and address on the command line;
+# these are the defaults that make a local run behave the same way as the deploy.
+
+[server]
+headless = true
+# enableCORS is left at its default (true). Setting it false alongside
+# enableXsrfProtection = true is contradictory, and Streamlit overrides it back to
+# true with a warning on every start.
+enableXsrfProtection = true
+
+[browser]
+gatherUsageStats = false
+
+# ---------------------------------------------------------------------------
+# THEME -- dark, and deliberately locked to dark.
+#
+# Streamlit only offers the light/dark switch in the settings menu when BOTH
+# [theme.light] and [theme.dark] are defined, and in that case it follows the
+# viewer's OS preference -- which would hand a light-mode machine a light app.
+# A single [theme] table is the only way to guarantee the app opens dark.
+#
+# To make it switchable instead: rename [theme] below to [theme.dark], add a
+# matching [theme.light] table, and do the same for [theme.sidebar]. The
+# matplotlib panels already follow st.context.theme at runtime (see
+# dashboard/theming.py), so nothing in the Python needs changing.
+# ---------------------------------------------------------------------------
+
+[theme]
+base = "dark"
+primaryColor = "#4aa3df"
+backgroundColor = "#0e1117"
+secondaryBackgroundColor = "#171c26"
+textColor = "#e6edf3"
+linkColor = "#6fb7ef"
+codeBackgroundColor = "#11151d"
+codeTextColor = "#d7dee8"
+borderColor = "#2b323f"
+dataframeBorderColor = "#2b323f"
+dataframeHeaderBackgroundColor = "#1b2029"
+
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+baseFontSize = 15
+headingFontSizes = ["30px", "23px", "19px", "16px", "14px", "13px"]
+headingFontWeights = [600, 600, 600, 600, 500, 500]
+linkUnderline = false
+
+baseRadius = "8px"
+buttonRadius = "8px"
+showWidgetBorder = true
+showSidebarBorder = true
+
+# Outlet identity colours, lightened for a dark ground so they keep the hue used
+# in the report figures while clearing the contrast floor. Kept in the same order
+# as dashboard.theming.OUTLETS.
+chartCategoricalColors = ["#5cc0cd", "#ff7c47", "#4a9de0", "#f26a6a", "#a06fd0", "#3fbf9c"]
+
+[theme.sidebar]
+backgroundColor = "#11151d"
+secondaryBackgroundColor = "#1b2029"
+codeBackgroundColor = "#0e1117"
+borderColor = "#2b323f"

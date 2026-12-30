@@ -92,7 +92,7 @@ Each stage is its own package, running as a sequence of commands and any stage c
 
 ## The Dashboard
 
-A ten-panel Streamlit app reading the scored corpus and the analysis outputs. No article text is loaded. It runs locally and is not deployed.
+A ten-panel Streamlit app reading the scored corpus and the analysis outputs. No article text or author name is loaded. It runs locally with `python -m dashboard`, and `render.yaml` deploys it to Render from the tables in `sub_data/`.
 
 - **Corpus** — composition, length and wire share; score distributions; trends over time; a filterable article table.
 - **Findings** — effect sizes, a divergence page covering trajectory and drift controls, and a raw side-by-side comparison.

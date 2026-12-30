@@ -92,6 +92,11 @@ def is_dark() -> bool:
         bool: ``True`` when the active theme is dark.
 
     """
+    # A locked theme wins: on first load the browser reports the viewer's OS setting,
+    # which put dark ink on the dark ground for anyone in light mode.
+    base = st.get_option('theme.base')
+    if base:
+        return base != 'light'
     try:
         return st.context.theme.type != 'light'
     except (AttributeError, RuntimeError):

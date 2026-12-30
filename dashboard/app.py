@@ -1,5 +1,5 @@
 # ruff: noqa: RUF001, RUF002  (en dashes and multiplication signs are in labels)
-"""Streamlit dashboard: AI-likelihood over the Irish-news corpus (local-only)."""
+"""Streamlit dashboard: AI-likelihood over the Irish-news corpus."""
 
 from __future__ import annotations
 
@@ -19,13 +19,13 @@ if __package__ in {None, ''}:  # pragma: no cover - import-path bootstrap
 
 from dashboard import divergence, results, theming
 from dashboard import filters as filters_module
+from dashboard.sources import source
 
 if TYPE_CHECKING:
     from dashboard.filters import Filters
 
 # ---------- DIRECTORIES ----------
-ROOT = Path(__file__).resolve().parent.parent
-SCORED = ROOT / 'data' / 'corpus_scored.csv'
+SCORED = source('corpus_scored.csv')
 
 CORPUS_ROWS: Final = 44_864
 PER_CELL: Final = 5_608
@@ -33,7 +33,7 @@ CHATGPT_RELEASE: Final = '30 Nov 2022'
 
 BANNER: Final = (
     'Detector scores are a **lower bound**, not a count. Pre-ChatGPT articles are a '
-    'false-positive control. All processing is local; no article text is loaded.'
+    'false-positive control. No article text or author name is loaded.'
 )
 
 DETECTOR_COLUMN: Final = {
@@ -65,7 +65,8 @@ def load() -> pd.DataFrame:
     """
     if not SCORED.exists():
         return pd.DataFrame(columns=list(REQUIRED_COLUMNS))
-    frame = pd.read_csv(SCORED)
+    # Read by name, so the byline and URL columns never reach the app.
+    frame = pd.read_csv(SCORED, usecols=list(REQUIRED_COLUMNS))
     frame['word_count'] = pd.to_numeric(frame['word_count'], errors='coerce')
     frame['is_wire'] = pd.to_numeric(frame['is_wire'], errors='coerce').fillna(0)
     return frame
@@ -308,8 +309,8 @@ def page_articles(frame: pd.DataFrame, filters: Filters) -> None:
         },
     )
     st.caption(
-        f'{len(show):,} rows. No article text is stored in this app — metadata and '
-        'scores only, which is the constraint the corpus was collected under.'
+        f'{len(show):,} rows. No article text or author name is stored in this app — '
+        'metadata and scores only, which is the constraint the corpus was collected under.'
     )
 
 

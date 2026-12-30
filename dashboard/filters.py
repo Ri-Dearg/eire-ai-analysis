@@ -162,7 +162,8 @@ class Filters:
         """
         if frame.empty:
             return frame
-        out = frame[frame['outlet'].isin(self.outlets)]
+        # Unfiltered viewers share the cached frame rather than each holding a copy.
+        out = frame if self.all_outlets else frame[frame['outlet'].isin(self.outlets)]
         if self.min_words:
             out = out[out['word_count'] >= self.min_words]
         out = self.by_period(out)

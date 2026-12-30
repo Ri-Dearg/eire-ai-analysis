@@ -12,26 +12,21 @@ import streamlit as st
 
 from dashboard import theming
 from dashboard.filters import VIEW_LABEL, pick_view
+from dashboard.sources import source
 
 if TYPE_CHECKING:
     from dashboard.filters import Filters
 
-ROOT = Path(__file__).resolve().parent.parent
-DATA = ROOT / 'data'
-DETECTION = DATA / 'detection'
-GENERATION = DATA / 'generation'
-CLASSIFY = DATA / 'classify'
-
-PRIMARY_EFFECTS = DETECTION / 'primary_effects.csv'
-CALIBRATION_REPORT = DETECTION / 'calibration_report.csv'
-BAND_TPR = DETECTION / 'tpr_by_band.csv'
-GENERATED_IRISH = GENERATION / 'generated_irish_ai.csv'
-GENERATED_FRONTIER = GENERATION / 'generated_frontier_ai.csv'
+PRIMARY_EFFECTS = source('detection/primary_effects.csv')
+CALIBRATION_REPORT = source('detection/calibration_report.csv')
+BAND_TPR = source('detection/tpr_by_band.csv')
+GENERATED_IRISH = source('generation/generated_irish_ai.csv')
+GENERATED_FRONTIER = source('generation/generated_frontier_ai.csv')
 
 CLASSIFIER_REPORTS = (
-    CLASSIFY / 'crossval_report.csv',
-    CLASSIFY / 'frozen_report.csv',
-    CLASSIFY / 'baseline_report.csv',
+    source('classify/crossval_report.csv'),
+    source('classify/frozen_report.csv'),
+    source('classify/baseline_report.csv'),
 )
 
 # Tables written once per false-positive target. The sidebar control picks the suffix.
@@ -92,7 +87,7 @@ def read_for_fpr(stem: str, filters: Filters) -> pd.DataFrame | None:
         pd.DataFrame | None: The table, or ``None`` when absent.
 
     """
-    return read(DETECTION / f'{stem}_{filters.suffix}.csv')
+    return read(source(f'detection/{stem}_{filters.suffix}.csv'))
 
 
 def awaiting(title: str, produced_by: str, shows: str) -> None:
