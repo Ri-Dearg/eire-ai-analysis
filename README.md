@@ -83,12 +83,23 @@ Each stage is its own package, running as a sequence of commands and any stage c
 | Generate | `generate/` | Writes AI articles from the corpus's own headlines, to measure AI detection |
 | Classify | `python -m classify` | Trains and cross-validates the classifiers |
 | Dashboard | `python -m dashboard` | Serves the Streamlit evidence explorer |
+| Archive | `python -m archive` | Collects every article since 2017 into its own database, separate from the corpus above |
 
 **Detection.** Four detectors score every article: raw perplexity, [Fast-DetectGPT][1], [Binoculars][2] and [RADAR][3]. Outlets are scored against their own baseline, so prose and style that reads as predictable cannot masquerade as AI. RADAR is scored and reported but left out of the ensemble as RADAR is too length-confounded for practical use.
 
 **The sensitivity ladder.** 4,162 articles were generated from the corpus's own headlines by seven models, from GPT-2 through Mistral and Llama 2 up to GPT-4.1 and Claude Opus, then scored exactly like real articles for better interpretability.
 
 **Classification.** Two classifiers were trained on the generated set and cross-validated: TF-IDF, and a frozen DistilBERT encoder. Both beat the 0.85 F1 target set in the proposal. A DeBERTa-v3-base fine-tune was attempted and abandoned on an unresolved MPS optimiser fault; `classify/train.py` is still here.
+
+**The archive crawl.** `archive/` lists and fetches every article an outlet has published since 1 January 2017, rather than a sample. WordPress outlets are read through their public API, 100 articles per request. The others are fetched page by page, in a fixed random order so that a part-finished crawl is still a random sample. It obeys robots.txt, waits 4 to 6 seconds between requests to a site, and stops when a site refuses.
+
+```
+python -m archive list      # list every article, without fetching any
+python -m archive fetch     # fetch them, resuming where the last run stopped
+python -m archive status    # progress and time left
+```
+
+It needs a contact address in `.env` (`ARCHIVE_CONTACT=you@example.com`), which is sent to each site. Everything is stored in `data/archive.db`, which is not distributed.
 
 ## The Dashboard
 
