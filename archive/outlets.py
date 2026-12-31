@@ -1,10 +1,12 @@
 """Settings for each outlet in the archive crawl.
 
-An outlet is collected in one of two ways:
+An outlet's articles are listed in one of three ways:
 
-- 'wp-rest': WordPress sites hand over 100 full articles per request, so the whole
-  archive takes minutes rather than weeks and costs the site far fewer requests.
-- 'pages': the sitemaps list every URL, then each article page is fetched in turn.
+- 'wp-rest': WordPress sites hand over 100 full articles per request, so listing and
+  fetching are one step. The whole archive takes minutes rather than weeks.
+- 'sitemap': the sitemaps list every URL, then each article page is fetched in turn.
+- 'river': The Journal's sitemap covers only the last few days, so its URLs are read
+  from the numbered pages of its front-page article list instead.
 """
 
 from __future__ import annotations
@@ -28,8 +30,25 @@ _RTE_ARTICLE_RE = re.compile(
 _EXAMINER_ARTICLE_RE = re.compile(
     r'^https?://(?:www\.)?irishexaminer\.com/(?:[^/]+/)+arid-\d+\.html$'
 )
+# Old Irish Times URLs end in an ID (-1.2994162), newer ones carry the date.
+_IRISH_TIMES_ARTICLE_RE = re.compile(
+    r'^https?://(?:www\.)?irishtimes\.com/(?!podcasts?/|video/|crosswords-puzzles/)'
+    r'(?:[^/]+/)+(?:\d{4}/\d{2}/\d{2}/[^/]+/?|[^/]+-1\.\d+)$'
+)
+_THE_JOURNAL_ARTICLE_RE = re.compile(
+    r'^https?://(?:www\.)?thejournal\.ie/(?:[^/]+/)*'
+    r'[^/]+-\d{5,}-(?P<month>[A-Z][a-z]{2})(?P<year>\d{4})/?$'
+)
 _BREAKINGNEWS_ARTICLE_RE = re.compile(
     r'^https?://(?:www\.)?breakingnews\.ie/(?:[^/]+/)+[^/]+-\d+\.html$'
+)
+_THE_DITCH_ARTICLE_RE = re.compile(r'^https?://(?:www\.)?ontheditch\.com/[^/]+/?$')
+
+# The first restriction code after this marker belongs to the article itself. Later ones
+# belong to the related articles listed on the page.
+_IRISH_TIMES_ARTICLE_DATA = 'Fusion.globalContent='
+_IRISH_TIMES_CODE_RE = re.compile(
+    r'"content_restrictions"\s*:\s*\{\s*"content_code"\s*:\s*"(\w+)"'
 )
 
 
@@ -40,18 +59,18 @@ class Outlet:
     Attributes:
         slug (str): Outlet name in the archive DB (matches dataset.db where shared).
         base_url (str): Outlet root.
-        method (str): 'wp-rest' or 'pages'.
-        sitemap (str): Path of the sitemap index ('pages' only).
+        method (str): 'wp-rest', 'sitemap' or 'river'.
+        sitemap (str): Path of the sitemap index ('sitemap' only).
         sub_sitemap_re (re.Pattern[str] | None): Sub-sitemaps to follow. Named groups
-            year plus quarter or month give the publication period.
+            year plus quarter, or month and day, give the publication period.
         article_re (re.Pattern[str] | None): A URL must match this to be an article.
-        date_source (str): 'url' (exact day in the URL) or 'sitemap' (the period in
-            the sub-sitemap's name).
+        date_source (str): 'url' (exact day in the URL), 'sitemap' (the period in the
+            sub-sitemap's name) or 'lastmod' (last update, if nothing else is given).
         section (Callable[[str], str] | None): Reads the section from a URL.
-        core (Callable[[str], bool] | None): True for sections the capstone sampled,
-            which are fetched first.
-        candidate (bool): Proposed outlet. Runs only when named with --outlet.
-        hold (str): Why articles must not be fetched yet. Empty means go ahead.
+        core (Callable[[str], bool] | None): True for the kinds of section the capstone
+            sampled, which are fetched first.
+        subscriber_only (Callable[[str], bool] | None): True if a page's HTML says the
+            article is for subscribers only. Its content is then not kept.
 
     """
 
@@ -64,8 +83,7 @@ class Outlet:
     date_source: str = ''
     section: Callable[[str], str] | None = None
     core: Callable[[str], bool] | None = None
-    candidate: bool = False
-    hold: str = ''
+    subscriber_only: Callable[[str], bool] | None = None
 
 
 def _path_parts(url: str) -> list[str]:
@@ -124,8 +142,8 @@ def _rte_core(section: str) -> bool:
     return top == 'news' and category != 'nuacht' and category not in RTE_EXCLUDE
 
 
-def _examiner_core(section: str) -> bool:
-    """Check whether the capstone sampled this Examiner section.
+def _core_section(section: str) -> bool:
+    """Apply the capstone's Examiner exclusions (sport, business, property and so on).
 
     Args:
         section (str): First path segment.
@@ -137,15 +155,63 @@ def _examiner_core(section: str) -> bool:
     return section not in EXAMINER_EXCLUDE
 
 
+def _the_journal_section(url: str) -> str:
+    """Read The Journal's section. News articles sit at the top level.
+
+    Args:
+        url (str): Article URL.
+
+    Returns:
+        str: Section name, e.g. 'news' or 'readme'.
+
+    """
+    parts = [part for part in _path_parts(url) if part]
+    return parts[0] if len(parts) > 1 else 'news'
+
+
+def _examiner_subscriber_only(html: str) -> bool:
+    """Check for the Examiner's subscriber barrier.
+
+    Args:
+        html (str): Article page.
+
+    Returns:
+        bool: True if only a teaser is shown.
+
+    """
+    return 'exclusive subscriber content' in html.lower()
+
+
+def _irish_times_subscriber_only(html: str) -> bool:
+    """Check whether the Irish Times marks the article as premium.
+
+    Args:
+        html (str): Article page.
+
+    Returns:
+        bool: True if the article is for subscribers only.
+
+    """
+    start = max(html.find(_IRISH_TIMES_ARTICLE_DATA), 0)
+    code = _IRISH_TIMES_CODE_RE.search(html, start)
+    return code is not None and code[1] == 'premium'
+
+
 OUTLETS: dict[str, Outlet] = {
     outlet.slug: outlet
     for outlet in (
+        # ----- WordPress -----
         Outlet(slug='gript', base_url='https://gript.ie', method='wp-rest'),
         Outlet(slug='the_liberal', base_url='https://theliberal.ie', method='wp-rest'),
         Outlet(
+            slug='the_burkean', base_url='https://www.theburkean.ie', method='wp-rest'
+        ),
+        Outlet(slug='village', base_url='https://villagemagazine.ie', method='wp-rest'),
+        # ----- Page by page -----
+        Outlet(
             slug='rte',
             base_url='https://www.rte.ie',
-            method='pages',
+            method='sitemap',
             sitemap='/sitemap.xml',
             sub_sitemap_re=re.compile(r'/sitemap-\d+\.xml$'),
             article_re=_RTE_ARTICLE_RE,
@@ -156,7 +222,7 @@ OUTLETS: dict[str, Outlet] = {
         Outlet(
             slug='irish_examiner',
             base_url='https://www.irishexaminer.com',
-            method='pages',
+            method='sitemap',
             sitemap='/sitemap-index/44-google_sitemap.xml',
             sub_sitemap_re=re.compile(
                 r'/44-(?P<year>\d{4})-(?P<quarter>[1-4])-\d+\.xml$'
@@ -164,29 +230,34 @@ OUTLETS: dict[str, Outlet] = {
             article_re=_EXAMINER_ARTICLE_RE,
             date_source='sitemap',
             section=_first_segment,
-            core=_examiner_core,
-            hold=(
-                'every article is marked as subscriber content and counted by a meter, '
-                'so an agreed access route is needed first'
+            core=_core_section,
+            subscriber_only=_examiner_subscriber_only,
+        ),
+        Outlet(
+            slug='irish_times',
+            base_url='https://www.irishtimes.com',
+            method='sitemap',
+            sitemap='/arc/outboundfeeds/sitemap-days/',
+            sub_sitemap_re=re.compile(
+                r'/sitemap\d?/(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2})/$'
             ),
-        ),
-        # ----- Candidates: only run when named with --outlet -----
-        Outlet(
-            slug='the_burkean',
-            base_url='https://www.theburkean.ie',
-            method='wp-rest',
-            candidate=True,
+            article_re=_IRISH_TIMES_ARTICLE_RE,
+            date_source='sitemap',
+            section=_first_segment,
+            core=_core_section,
+            subscriber_only=_irish_times_subscriber_only,
         ),
         Outlet(
-            slug='village',
-            base_url='https://villagemagazine.ie',
-            method='wp-rest',
-            candidate=True,
+            slug='the_journal',
+            base_url='https://www.thejournal.ie',
+            method='river',
+            article_re=_THE_JOURNAL_ARTICLE_RE,
+            section=_the_journal_section,
         ),
         Outlet(
             slug='breakingnews',
             base_url='https://www.breakingnews.ie',
-            method='pages',
+            method='sitemap',
             sitemap='/sitemap/',
             sub_sitemap_re=re.compile(
                 r'/sitemap/posts/(?P<year>\d{4})(?P<month>\d{2})/page/\d+$'
@@ -194,7 +265,16 @@ OUTLETS: dict[str, Outlet] = {
             article_re=_BREAKINGNEWS_ARTICLE_RE,
             date_source='sitemap',
             section=_first_segment,
-            candidate=True,
+            core=_core_section,
+        ),
+        Outlet(
+            slug='the_ditch',
+            base_url='https://www.ontheditch.com',
+            method='sitemap',
+            sitemap='/sitemap.xml',
+            sub_sitemap_re=re.compile(r'/sitemap-posts\.xml$'),
+            article_re=_THE_DITCH_ARTICLE_RE,
+            date_source='lastmod',
         ),
     )
 }

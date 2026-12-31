@@ -5,11 +5,12 @@ from __future__ import annotations
 import logging
 import os
 import random
+from http.cookiejar import DefaultCookiePolicy
 from typing import TYPE_CHECKING
-from urllib import robotparser
 
 import requests
 from dotenv import load_dotenv
+from protego import Protego
 
 if TYPE_CHECKING:
     from threading import Event
@@ -83,6 +84,8 @@ class PoliteClient:
         self._agent = user_agent()
         self._session = requests.Session()
         self._session.headers.update({'User-Agent': self._agent})
+        # Every request stands alone: no cookies are accepted or sent back.
+        self._session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
         self._robots = self._read_robots()
         crawl_delay = float(self._robots.crawl_delay(self._agent) or 0)
         self._delay_range = (
@@ -91,11 +94,14 @@ class PoliteClient:
         )
         logger.info('%s: %.0f-%.0fs between requests', base_url, *self._delay_range)
 
-    def _read_robots(self) -> robotparser.RobotFileParser:
+    def _read_robots(self) -> Protego:
         """Fetch and parse robots.txt.
 
+        Protego is used because the standard library's parser ignores wildcards and
+        repeated groups, and The Journal's rules use both.
+
         Returns:
-            robotparser.RobotFileParser: The site's rules (none if it has no file).
+            Protego: The site's rules (none if it has no file).
 
         Raises:
             SiteUnavailableError: If the rules can't be read, so can't be obeyed.
@@ -110,11 +116,7 @@ class PoliteClient:
         if resp.status_code >= HTTP_SERVER_ERROR:
             message = f'{url} returned {resp.status_code}'
             raise SiteUnavailableError(message)
-        rules = robotparser.RobotFileParser(url)
-        rules.parse(
-            [] if resp.status_code >= HTTP_CLIENT_ERROR else resp.text.split('\n')
-        )
-        return rules
+        return Protego.parse('' if resp.status_code >= HTTP_CLIENT_ERROR else resp.text)
 
     def allowed(self, url: str) -> bool:
         """Check a URL against robots.txt.
@@ -126,7 +128,7 @@ class PoliteClient:
             bool: True if the site allows this crawler to fetch it.
 
         """
-        return self._robots.can_fetch(self._agent, url)
+        return self._robots.can_fetch(url, self._agent)
 
     def get(self, url: str) -> requests.Response | None:
         """Wait the polite delay, then fetch, retrying temporary failures.

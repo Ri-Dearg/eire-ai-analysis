@@ -19,9 +19,9 @@ from typing import TYPE_CHECKING
 
 from archive.client import DELAY_RANGE, PoliteClient, SiteUnavailableError, user_agent
 from archive.fetch import fetch_pages, fetch_wordpress
-from archive.listing import list_articles
+from archive.listing import list_river, list_sitemaps
 from archive.outlets import OUTLETS, Outlet
-from archive.store import Archive, reuse_capstone_pages
+from archive.store import Archive
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -32,7 +32,7 @@ SECONDS_PER_DAY = 86_400
 # Typical response time on top of the polite delay.
 RESPONSE_SECONDS = 0.5
 # Outcomes that leave an article without content.
-UNAVAILABLE = ('gone', 'premium', 'blocked', 'failed')
+UNAVAILABLE = ('premium', 'gone', 'blocked', 'failed')
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -55,7 +55,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         '--outlet',
         action='append',
         choices=tuple(OUTLETS),
-        help='only this outlet (repeat for more). Needed for candidate outlets.',
+        help='only this outlet (repeat for more)',
     )
     parser.add_argument(
         '--limit', type=int, help='stop after about this many articles per outlet'
@@ -63,7 +63,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         '--core-only',
         action='store_true',
-        help='skip the sections the capstone left out (sport, business and so on)',
+        help='skip sport, business and the other sections the capstone left out',
     )
     return parser.parse_args(argv)
 
@@ -75,12 +75,10 @@ def _chosen(names: list[str] | None) -> list[Outlet]:
         names (list[str] | None): Outlets named on the command line.
 
     Returns:
-        list[Outlet]: Named outlets, or every outlet that isn't a candidate.
+        list[Outlet]: Named outlets, or all of them.
 
     """
-    if names:
-        return [OUTLETS[name] for name in dict.fromkeys(names)]
-    return [outlet for outlet in OUTLETS.values() if not outlet.candidate]
+    return [OUTLETS[name] for name in dict.fromkeys(names or OUTLETS)]
 
 
 def _run_each(
@@ -131,7 +129,7 @@ def _run_each(
 
 
 def _list(outlets: list[Outlet]) -> int:
-    """List the page-by-page outlets, then reuse what the capstone already fetched.
+    """List the articles of every outlet that is fetched page by page.
 
     Args:
         outlets (list[Outlet]): Outlets to run.
@@ -140,17 +138,16 @@ def _list(outlets: list[Outlet]) -> int:
         int: How many outlets stopped with a problem.
 
     """
+    listers = {'sitemap': list_sitemaps, 'river': list_river}
     # WordPress outlets are listed and fetched in the same request.
-    problems = _run_each(
-        [outlet for outlet in outlets if outlet.method == 'pages'], list_articles
+    return _run_each(
+        [outlet for outlet in outlets if outlet.method in listers],
+        lambda outlet, client: listers[outlet.method](outlet, client),
     )
-    with Archive() as archive:
-        reuse_capstone_pages(archive)
-    return problems
 
 
 def _fetch(outlets: list[Outlet], args: argparse.Namespace) -> int:
-    """Fetch every chosen outlet that is not on hold.
+    """Fetch every chosen outlet.
 
     Args:
         outlets (list[Outlet]): Outlets to run.
@@ -176,10 +173,7 @@ def _fetch(outlets: list[Outlet], args: argparse.Namespace) -> int:
             return fetch_wordpress(outlet, client, args.limit)
         return fetch_pages(outlet, client, args.limit, core_only=args.core_only)
 
-    for outlet in outlets:
-        if outlet.hold:
-            logger.warning('%s is on hold: %s', outlet.slug, outlet.hold)
-    return _run_each([outlet for outlet in outlets if not outlet.hold], job)
+    return _run_each(outlets, job)
 
 
 def _status() -> None:
@@ -202,15 +196,13 @@ def _status() -> None:
         print(f'{slug}: {counts["stored"]:,} stored, {pending:,} to fetch')
         if missing:
             print(f'  not available: {missing}')
-        if OUTLETS[slug].hold:
-            print(f'  on hold: {OUTLETS[slug].hold}')
-        elif pending:
+        if pending:
             days, other_days = (
                 number * seconds_each / SECONDS_PER_DAY for number in (pending, other)
             )
             print(
                 f'  about {days:.1f} days left, {other_days:.1f} of them on sections '
-                'the capstone did not sample'
+                'such as sport and business'
             )
 
 

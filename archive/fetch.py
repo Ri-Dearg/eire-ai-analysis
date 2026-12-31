@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 from collections import Counter
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlencode
 
 from archive.client import SiteUnavailableError
 from archive.outlets import SINCE
-from archive.store import Archive, Listing, Page
+from archive.store import BUSY_TIMEOUT, Archive, Listing, Page
 from crawl.crawler import HTTP_OK
 from scrape.gript_rest import _REST_FIELDS, _is_premium
 
@@ -22,6 +24,9 @@ if TYPE_CHECKING:
     from archive.outlets import Outlet
 
 logger = logging.getLogger(__name__)
+
+# The capstone's database. Only ever opened read-only.
+CAPSTONE_DB = Path('./data/dataset.db')
 
 # WordPress allows at most 100 posts per request.
 POSTS_PER_REQUEST = 100
@@ -52,7 +57,7 @@ def _store_posts(archive: Archive, outlet: Outlet, posts: list[dict]) -> Counter
     )
     outcomes: Counter[str] = Counter()
     for post in posts:
-        article_id, status = archive.lookup(post['link'])
+        article_id, status = archive.lookup(post['link']) or (0, '')
         if status != 'pending':
             outcomes['already held'] += 1
         elif _is_premium(post):
@@ -150,24 +155,98 @@ def fetch_wordpress(
 
 
 # ---------- PAGES ----------
-def _record(archive: Archive, article_id: int, resp: requests.Response | None) -> str:
+def _save_html(
+    archive: Archive, outlet: Outlet, article_id: int, page: Page, fetched_at: str = ''
+) -> str:
+    """Save an article page, unless it is for subscribers only.
+
+    Args:
+        archive (Archive): Open archive.
+        outlet (Outlet): Outlet settings.
+        article_id (int): Article row ID.
+        page (Page): The page.
+        fetched_at (str, optional): ISO timestamp. Defaults to now.
+
+    Returns:
+        str: 'stored' or 'premium'.
+
+    """
+    if outlet.subscriber_only and outlet.subscriber_only(page.content):
+        archive.mark(article_id, 'premium', page.http_status)
+        return 'premium'
+    archive.store(article_id, page, fetched_at)
+    return 'stored'
+
+
+def reuse_capstone_pages(
+    archive: Archive, outlet: Outlet, source: Path = CAPSTONE_DB
+) -> int:
+    """Copy pages the capstone already fetched, so they aren't requested again.
+
+    Args:
+        archive (Archive): Open archive.
+        outlet (Outlet): Outlet settings.
+        source (Path, optional): Capstone database. Defaults to CAPSTONE_DB.
+
+    Returns:
+        int: Pages reused.
+
+    """
+    if not source.exists():
+        return 0
+    pending = archive.pending(outlet.slug)
+    capstone = sqlite3.connect(f'file:{source}?mode=ro', uri=True, timeout=BUSY_TIMEOUT)
+    try:
+        held = [
+            (pending[canonical], capstone_id)
+            for capstone_id, canonical in capstone.execute(
+                'SELECT a.id, a.url_canonical FROM article a '
+                'JOIN outlet o ON o.id = a.outlet_id WHERE o.name = ?',
+                (outlet.slug,),
+            )
+            if canonical in pending
+        ]
+        reused = 0
+        for article_id, capstone_id in held:
+            row = capstone.execute(
+                'SELECT r.raw_html, r.http_status, a.url, r.fetched_date '
+                'FROM raw_page r JOIN article a ON a.id = r.article_id '
+                'WHERE a.id = ? AND r.http_status = ?',
+                (capstone_id, HTTP_OK),
+            ).fetchone()
+            if row:
+                html, status, url, fetched_at = row
+                page = Page(html, 'html', status, url)
+                _save_html(archive, outlet, article_id, page, fetched_at)
+                reused += 1
+    finally:
+        capstone.close()
+    if reused:
+        logger.info('%s: reused %d pages from the capstone', outlet.slug, reused)
+    return reused
+
+
+def _record(
+    archive: Archive, outlet: Outlet, article_id: int, resp: requests.Response | None
+) -> str:
     """Save the result of one page request.
 
     Args:
         archive (Archive): Open archive.
+        outlet (Outlet): Outlet settings.
         article_id (int): Article row ID.
         resp (requests.Response | None): The response, or None if there was none.
 
     Returns:
-        str: 'stored', 'gone' or 'failed'.
+        str: 'stored', 'premium', 'gone' or 'failed'.
 
     """
     if resp is None:
         archive.mark_attempt(article_id, None)
         return 'failed'
     if resp.status_code == HTTP_OK:
-        archive.store(article_id, Page(resp.text, 'html', HTTP_OK, resp.url))
-        return 'stored'
+        page = Page(resp.text, 'html', HTTP_OK, resp.url)
+        return _save_html(archive, outlet, article_id, page)
     if resp.status_code in GONE_STATUSES:
         archive.mark(article_id, 'gone', resp.status_code)
         return 'gone'
@@ -188,7 +267,7 @@ def fetch_pages(
         outlet (Outlet): Outlet settings.
         client (PoliteClient): The outlet's session.
         limit (int | None, optional): Stop after this many articles.
-        core_only (bool, optional): Leave out sections the capstone did not sample.
+        core_only (bool, optional): Leave out sport, business and similar sections.
 
     Returns:
         Counter[str]: Articles by outcome.
@@ -200,6 +279,7 @@ def fetch_pages(
     outcomes: Counter[str] = Counter()
     failures = 0
     with Archive() as archive:
+        reuse_capstone_pages(archive, outlet)
         while limit is None or outcomes.total() < limit:
             queued = archive.next_pending(outlet.slug, core_only=core_only)
             if queued is None:
@@ -214,11 +294,11 @@ def fetch_pages(
             # A stop signal is not the site's failure, so leave the article queued.
             if client.stop.is_set() and resp is None:
                 break
-            outcome = _record(archive, article_id, resp)
+            outcome = _record(archive, outlet, article_id, resp)
             outcomes[outcome] += 1
             failures = failures + 1 if outcome == 'failed' else 0
             if failures >= MAX_CONSECUTIVE_FAILURES:
-                message = f'{outlet.slug}: {failures} failures in a row, stopping'
+                message = f'{failures} failures in a row'
                 raise SiteUnavailableError(message)
             if outcomes.total() % LOG_EVERY == 0:
                 logger.info('%s: %s', outlet.slug, dict(outcomes))

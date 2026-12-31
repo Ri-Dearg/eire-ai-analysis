@@ -6,7 +6,6 @@ Lives in data/, which is gitignored. Article text must never leave this machine.
 from __future__ import annotations
 
 import hashlib
-import logging
 import sqlite3
 import zlib
 from datetime import UTC, datetime
@@ -19,16 +18,11 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
     from types import TracebackType
 
-logger = logging.getLogger(__name__)
-
 ARCHIVE_DB = Path('./data/archive.db')
-# The capstone's database. Only ever opened read-only.
-CAPSTONE_DB = Path('./data/dataset.db')
 
 BUSY_TIMEOUT = 60
 # A page that keeps failing is retried on later passes, up to this many times.
 MAX_ATTEMPTS = 3
-LOG_EVERY = 500
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS article (
@@ -39,7 +33,8 @@ CREATE TABLE IF NOT EXISTS article (
   section        TEXT NOT NULL DEFAULT '',
   published_at   TEXT NOT NULL,
   date_precision TEXT NOT NULL
-                 CHECK (date_precision IN ('second', 'day', 'month', 'quarter')),
+                 CHECK (date_precision IN ('second', 'day', 'month', 'quarter',
+                                           'updated')),
   is_core        INTEGER NOT NULL DEFAULT 1,
   shuffle_key    TEXT NOT NULL,
   status         TEXT NOT NULL DEFAULT 'pending'
@@ -58,6 +53,14 @@ CREATE TABLE IF NOT EXISTS page (
   content_zlib BLOB NOT NULL,
   content_hash TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sitemap_read (
+  url TEXT PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS river (
+  outlet    TEXT PRIMARY KEY,
+  next_page INTEGER NOT NULL,
+  complete  INTEGER NOT NULL DEFAULT 0
+);
 """
 
 
@@ -67,9 +70,10 @@ class Listing(NamedTuple):
     Attributes:
         url (str): Article URL.
         published_at (str): ISO date or datetime.
-        date_precision (str): 'second', 'day', 'month' or 'quarter'.
+        date_precision (str): 'second', 'day', 'month', 'quarter', or 'updated' if only
+            the last update is known.
         section (str): Section name, if the URL gives one.
-        is_core (bool): True if the capstone sampled this section.
+        is_core (bool): True if the capstone sampled this kind of section.
 
     """
 
@@ -205,6 +209,67 @@ class Archive:
             )
         return self.conn.total_changes - before
 
+    def missing(self, urls: Iterable[str]) -> int:
+        """Count the URLs that are not in the archive.
+
+        Args:
+            urls (Iterable[str]): Article URLs.
+
+        Returns:
+            int: How many are missing.
+
+        """
+        return sum(self.lookup(url) is None for url in urls)
+
+    def sitemaps_read(self) -> set[str]:
+        """List the finished sitemaps, whose period is over and which won't change.
+
+        Returns:
+            set[str]: Sitemap URLs.
+
+        """
+        return {row[0] for row in self.conn.execute('SELECT url FROM sitemap_read')}
+
+    def mark_sitemap_read(self, url: str) -> None:
+        """Record a sitemap that need not be read again.
+
+        Args:
+            url (str): Sitemap URL.
+
+        """
+        with self.conn:
+            self.conn.execute('INSERT OR IGNORE INTO sitemap_read VALUES (?)', (url,))
+
+    def river_progress(self, outlet: str) -> tuple[int, bool]:
+        """Find where an outlet's numbered list pages were left.
+
+        Args:
+            outlet (str): Outlet slug.
+
+        Returns:
+            tuple[int, bool]: Next page to read, and whether 2017 was ever reached.
+
+        """
+        row = self.conn.execute(
+            'SELECT next_page, complete FROM river WHERE outlet = ?', (outlet,)
+        ).fetchone()
+        return (row[0], bool(row[1])) if row else (1, False)
+
+    def save_river_progress(self, outlet: str, next_page: int, *, complete: bool) -> None:
+        """Record how far an outlet's numbered list pages have been read.
+
+        Args:
+            outlet (str): Outlet slug.
+            next_page (int): Next page to read.
+            complete (bool): True once 2017 has been reached.
+
+        """
+        with self.conn:
+            self.conn.execute(
+                'INSERT OR REPLACE INTO river VALUES (?, ?, ?)',
+                (outlet, next_page, complete),
+            )
+
     def next_pending(self, outlet: str, *, core_only: bool) -> tuple[int, str] | None:
         """Pick the next article to fetch: sampled sections first, then the rest.
 
@@ -254,6 +319,24 @@ class Archive:
                 ),
             )
 
+    def pending(self, outlet: str) -> dict[str, int]:
+        """List an outlet's unfetched articles.
+
+        Args:
+            outlet (str): Outlet slug.
+
+        Returns:
+            dict[str, int]: Canonical URL to row ID.
+
+        """
+        return dict(
+            self.conn.execute(
+                'SELECT url_canonical, id FROM article '
+                "WHERE outlet = ? AND status = 'pending'",
+                (outlet,),
+            )
+        )
+
     def mark(self, article_id: int, status: str, http_status: int | None = None) -> None:
         """Record why an article has no stored content.
 
@@ -287,14 +370,14 @@ class Archive:
             )
 
     # ---------- LOOKUPS ----------
-    def lookup(self, url: str) -> tuple[int, str]:
+    def lookup(self, url: str) -> tuple[int, str] | None:
         """Find a listed article by URL.
 
         Args:
             url (str): Article URL.
 
         Returns:
-            tuple[int, str]: Row ID and status.
+            tuple[int, str] | None: Row ID and status, or None if it is not listed.
 
         """
         return self.conn.execute(
@@ -325,47 +408,3 @@ class Archive:
         return self.conn.execute(
             'SELECT outlet, status, is_core, count(*) FROM article GROUP BY 1, 2, 3'
         ).fetchall()
-
-
-def reuse_capstone_pages(archive: Archive, source: Path = CAPSTONE_DB) -> int:
-    """Copy pages the capstone already fetched, so they aren't requested again.
-
-    Only listed, still-pending articles are filled in. The capstone database is opened
-    read-only.
-
-    Args:
-        archive (Archive): Open archive.
-        source (Path, optional): Capstone database. Defaults to CAPSTONE_DB.
-
-    Returns:
-        int: Pages copied.
-
-    """
-    if not source.exists():
-        logger.warning('no capstone database at %s', source)
-        return 0
-    wanted = dict(
-        archive.conn.execute(
-            "SELECT url_canonical, id FROM article WHERE status = 'pending'"
-        )
-    )
-    copied = 0
-    capstone = sqlite3.connect(f'file:{source}?mode=ro', uri=True, timeout=BUSY_TIMEOUT)
-    try:
-        rows = capstone.execute(
-            'SELECT a.url_canonical, a.url, r.raw_html, r.http_status, r.fetched_date '
-            'FROM article a JOIN raw_page r ON r.article_id = a.id '
-            "WHERE a.source_feed = 'sitemap' AND r.http_status = 200"
-        )
-        for canonical, url, html, status, fetched in rows:
-            article_id = wanted.get(canonical)
-            if article_id is None:
-                continue
-            archive.store(article_id, Page(html, 'html', status, url), fetched)
-            copied += 1
-            if copied % LOG_EVERY == 0:
-                logger.info('reused %d capstone pages', copied)
-    finally:
-        capstone.close()
-    logger.info('reused %d capstone pages in total', copied)
-    return copied

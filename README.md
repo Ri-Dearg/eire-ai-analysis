@@ -91,7 +91,7 @@ Each stage is its own package, running as a sequence of commands and any stage c
 
 **Classification.** Two classifiers were trained on the generated set and cross-validated: TF-IDF, and a frozen DistilBERT encoder. Both beat the 0.85 F1 target set in the proposal. A DeBERTa-v3-base fine-tune was attempted and abandoned on an unresolved MPS optimiser fault; `classify/train.py` is still here.
 
-**The archive crawl.** `archive/` lists and fetches every article an outlet has published since 1 January 2017, rather than a sample. WordPress outlets are read through their public API, 100 articles per request. The others are fetched page by page, in a fixed random order so that a part-finished crawl is still a random sample. It obeys robots.txt, waits 4 to 6 seconds between requests to a site, and stops when a site refuses.
+**The archive crawl.** `archive/` lists and fetches every article an outlet has published since 1 January 2017, rather than a sample. It covers the four outlets above plus the Irish Times, The Journal, BreakingNews.ie, The Burkean, Village and The Ditch. WordPress outlets are read through their public API, 100 articles per request. The others are fetched page by page, in a fixed random order so that a part-finished crawl is still a random sample. Subscriber-only articles are not kept. It obeys robots.txt, waits 4 to 6 seconds between requests to a site, and stops when a site refuses.
 
 ```
 python -m archive list      # list every article, without fetching any
