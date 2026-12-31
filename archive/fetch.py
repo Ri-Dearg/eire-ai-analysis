@@ -1,21 +1,16 @@
-"""Fetch article content into the archive, by WordPress API or page by page."""
+"""Fetch article pages into the archive, one at a time."""
 
 from __future__ import annotations
 
-import json
 import logging
 import sqlite3
 from collections import Counter
-from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
-from urllib.parse import urlencode
 
 from archive.client import SiteUnavailableError
-from archive.outlets import SINCE
-from archive.store import BUSY_TIMEOUT, Archive, Listing, Page
+from archive.store import BUSY_TIMEOUT, Archive, Page
 from crawl.crawler import HTTP_OK
-from scrape.gript_rest import _REST_FIELDS, _is_premium
 
 if TYPE_CHECKING:
     import requests
@@ -28,133 +23,12 @@ logger = logging.getLogger(__name__)
 # The capstone's database. Only ever opened read-only.
 CAPSTONE_DB = Path('./data/dataset.db')
 
-# WordPress allows at most 100 posts per request.
-POSTS_PER_REQUEST = 100
-# Numeric author ID only. It counts bylines without storing a name.
-REST_FIELDS = (*_REST_FIELDS, 'author')
-
 GONE_STATUSES = frozenset({404, 410})
 # Refusals and dead responses in a row before leaving the site alone.
 MAX_CONSECUTIVE_FAILURES = 5
 LOG_EVERY = 100
 
 
-# ---------- WORDPRESS ----------
-def _store_posts(archive: Archive, outlet: Outlet, posts: list[dict]) -> Counter[str]:
-    """Save one API response's posts, skipping any already held.
-
-    Args:
-        archive (Archive): Open archive.
-        outlet (Outlet): Outlet settings.
-        posts (list[dict]): WordPress posts.
-
-    Returns:
-        Counter[str]: Articles by outcome.
-
-    """
-    archive.add_listings(
-        outlet.slug, (Listing(post['link'], post['date'], 'second') for post in posts)
-    )
-    outcomes: Counter[str] = Counter()
-    for post in posts:
-        article_id, status = archive.lookup(post['link']) or (0, '')
-        if status != 'pending':
-            outcomes['already held'] += 1
-        elif _is_premium(post):
-            # The API returns only a teaser for subscriber articles.
-            archive.mark(article_id, 'premium', HTTP_OK)
-            outcomes['premium'] += 1
-        else:
-            content = json.dumps(post, ensure_ascii=False)
-            archive.store(article_id, Page(content, 'wp-json', HTTP_OK, post['link']))
-            outcomes['stored'] += 1
-    return outcomes
-
-
-def _posts_after(client: PoliteClient, after: datetime, page: int) -> list[dict]:
-    """Request the next posts in publication order.
-
-    Args:
-        client (PoliteClient): The outlet's session.
-        after (datetime): Only posts published after this moment.
-        page (int): Page of results.
-
-    Returns:
-        list[dict]: Up to POSTS_PER_REQUEST posts. Empty if the crawl was stopped.
-
-    Raises:
-        SiteUnavailableError: If the API is disallowed, refuses or returns no JSON.
-
-    """
-    query = urlencode(
-        {
-            'per_page': POSTS_PER_REQUEST,
-            'page': page,
-            'orderby': 'date',
-            'order': 'asc',
-            'after': after.isoformat(),
-            '_fields': ','.join(REST_FIELDS),
-        }
-    )
-    url = f'{client.base_url}/wp-json/wp/v2/posts?{query}'
-    if not client.allowed(url):
-        message = f'robots.txt does not allow {client.base_url}/wp-json/'
-        raise SiteUnavailableError(message)
-    resp = client.get(url)
-    if client.stop.is_set():
-        return []
-    if resp is None or resp.status_code != HTTP_OK:
-        status = resp.status_code if resp is not None else 'no answer'
-        message = f'{client.base_url} API: {status}'
-        raise SiteUnavailableError(message)
-    try:
-        return resp.json()
-    except ValueError as err:
-        message = f'{client.base_url} API did not return JSON'
-        raise SiteUnavailableError(message) from err
-
-
-def fetch_wordpress(
-    outlet: Outlet, client: PoliteClient, limit: int | None = None
-) -> Counter[str]:
-    """Collect a WordPress outlet, oldest article first.
-
-    Each request starts from the newest post already held, so a stopped crawl picks up
-    where it left off and a finished one adds only new articles.
-
-    Args:
-        outlet (Outlet): Outlet settings.
-        client (PoliteClient): The outlet's session.
-        limit (int | None, optional): Stop after about this many articles.
-
-    Returns:
-        Counter[str]: Articles by outcome.
-
-    """
-    outcomes: Counter[str] = Counter()
-    one_second = timedelta(seconds=1)
-    with Archive() as archive:
-        newest = archive.latest(outlet.slug)
-        start = datetime.fromisoformat(newest or SINCE.isoformat())
-        after, page = start - one_second, 1
-        while limit is None or outcomes.total() < limit:
-            posts = _posts_after(client, after, page)
-            if not posts:
-                break
-            outcomes += _store_posts(archive, outlet, posts)
-            logger.info('%s: up to %s %s', outlet.slug, posts[-1]['date'], dict(outcomes))
-            if len(posts) < POSTS_PER_REQUEST:
-                break
-            # Step back a second so posts sharing a timestamp are not skipped.
-            next_after = datetime.fromisoformat(posts[-1]['date']) - one_second
-            if next_after > after:
-                after, page = next_after, 1
-            else:
-                page += 1
-    return outcomes
-
-
-# ---------- PAGES ----------
 def _save_html(
     archive: Archive, outlet: Outlet, article_id: int, page: Page, fetched_at: str = ''
 ) -> str:

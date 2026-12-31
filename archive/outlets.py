@@ -2,8 +2,8 @@
 
 An outlet's articles are listed in one of three ways:
 
-- 'wp-rest': WordPress sites hand over 100 full articles per request, so listing and
-  fetching are one step. The whole archive takes minutes rather than weeks.
+- 'wp-rest': WordPress sites have a public API that returns 100 articles per request,
+  first as URLs and then in full, so the whole archive takes minutes to fetch.
 - 'sitemap': the sitemaps list every URL, then each article page is fetched in turn.
 - 'river': The Journal's sitemap covers only the last few days, so its URLs are read
   from the numbered pages of its front-page article list instead.
@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 # First day of the archive.
-SINCE = date(2017, 1, 1)
+SINCE = date(2019, 1, 1)
 
 _RTE_ARTICLE_RE = re.compile(
     r'^https?://(?:www\.)?rte\.ie/(?!radio/|player/)(?:[^/]+/)+\d{4}/\d{4}/\d+'

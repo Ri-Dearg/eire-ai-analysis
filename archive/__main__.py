@@ -1,6 +1,7 @@
 """Command line for the archive crawl.
 
-python -m archive list      list every article since 2017 (no articles fetched)
+python -m archive check     try every live site in about a minute, saving nothing
+python -m archive list      list every article since 2019 (no articles fetched)
 python -m archive fetch     fetch the articles, resuming where the last run stopped
 python -m archive status    show progress and the time left
 
@@ -17,11 +18,13 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from threading import Event
 from typing import TYPE_CHECKING
 
-from archive.client import DELAY_RANGE, PoliteClient, SiteUnavailableError, user_agent
-from archive.fetch import fetch_pages, fetch_wordpress
+from archive.check import check
+from archive.client import DELAY_RANGE, PoliteClient, SiteUnavailableError
+from archive.fetch import fetch_pages
 from archive.listing import list_river, list_sitemaps
 from archive.outlets import OUTLETS, Outlet
 from archive.store import Archive
+from archive.wordpress import fetch_wordpress, list_wordpress
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -50,7 +53,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument('command', choices=('list', 'fetch', 'status'))
+    parser.add_argument('command', choices=('check', 'list', 'fetch', 'status'))
     parser.add_argument(
         '--outlet',
         action='append',
@@ -129,7 +132,7 @@ def _run_each(
 
 
 def _list(outlets: list[Outlet]) -> int:
-    """List the articles of every outlet that is fetched page by page.
+    """List every chosen outlet's article URLs.
 
     Args:
         outlets (list[Outlet]): Outlets to run.
@@ -138,11 +141,9 @@ def _list(outlets: list[Outlet]) -> int:
         int: How many outlets stopped with a problem.
 
     """
-    listers = {'sitemap': list_sitemaps, 'river': list_river}
-    # WordPress outlets are listed and fetched in the same request.
+    listers = {'wp-rest': list_wordpress, 'sitemap': list_sitemaps, 'river': list_river}
     return _run_each(
-        [outlet for outlet in outlets if outlet.method in listers],
-        lambda outlet, client: listers[outlet.method](outlet, client),
+        outlets, lambda outlet, client: listers[outlet.method](outlet, client)
     )
 
 
@@ -220,12 +221,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == 'status':
         _status()
         return 0
-    # Fail early, before any thread starts, if there is no contact address.
-    user_agent()
+    outlets = _chosen(args.outlet)
+    if args.command == 'check':
+        problems = _run_each(outlets, check)
+        print(f'{len(outlets) - problems} of {len(outlets)} outlets work')
+        return int(problems > 0)
     # Creates the database once, before the outlet threads share it.
     with Archive():
         pass
-    outlets = _chosen(args.outlet)
     problems = _list(outlets) if args.command == 'list' else _fetch(outlets, args)
     return int(problems > 0)
 

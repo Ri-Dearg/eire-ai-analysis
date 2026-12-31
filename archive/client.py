@@ -3,23 +3,19 @@
 from __future__ import annotations
 
 import logging
-import os
 import random
 from http.cookiejar import DefaultCookiePolicy
 from typing import TYPE_CHECKING
 
 import requests
-from dotenv import load_dotenv
 from protego import Protego
+
+from crawl.crawler import USER_AGENT
 
 if TYPE_CHECKING:
     from threading import Event
 
 logger = logging.getLogger(__name__)
-
-# Contact address sent to every site, read from .env so it stays out of the repo.
-CONTACT_VAR = 'ARCHIVE_CONTACT'
-BOT_NAME = 'IrishNewsResearchBot'
 
 REQUEST_TIMEOUT = 30
 # Seconds between requests to one site (min, max). A longer Crawl-delay wins.
@@ -36,24 +32,6 @@ HTTP_SERVER_ERROR = 500
 
 class SiteUnavailableError(RuntimeError):
     """Raised when a site cannot, or should not, be crawled at the moment."""
-
-
-def user_agent() -> str:
-    """Build the User-Agent header, including a contact address.
-
-    Returns:
-        str: User-Agent that tells the site who is crawling and how to object.
-
-    Raises:
-        SystemExit: If no contact address is configured.
-
-    """
-    load_dotenv()
-    contact = os.environ.get(CONTACT_VAR, '').strip()
-    if not contact:
-        message = f'Add a contact email to .env first: {CONTACT_VAR}=you@example.com'
-        raise SystemExit(message)
-    return f'{BOT_NAME}/0.2 (non-commercial academic research; contact: {contact})'
 
 
 class PoliteClient:
@@ -81,13 +59,12 @@ class PoliteClient:
         """
         self.base_url = base_url
         self.stop = stop
-        self._agent = user_agent()
         self._session = requests.Session()
-        self._session.headers.update({'User-Agent': self._agent})
+        self._session.headers.update({'User-Agent': USER_AGENT})
         # Every request stands alone: no cookies are accepted or sent back.
         self._session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
         self._robots = self._read_robots()
-        crawl_delay = float(self._robots.crawl_delay(self._agent) or 0)
+        crawl_delay = float(self._robots.crawl_delay(USER_AGENT) or 0)
         self._delay_range = (
             max(delay_range[0], crawl_delay),
             max(delay_range[1], crawl_delay),
@@ -128,7 +105,7 @@ class PoliteClient:
             bool: True if the site allows this crawler to fetch it.
 
         """
-        return self._robots.can_fetch(url, self._agent)
+        return self._robots.can_fetch(url, USER_AGENT)
 
     def get(self, url: str) -> requests.Response | None:
         """Wait the polite delay, then fetch, retrying temporary failures.

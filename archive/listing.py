@@ -1,4 +1,4 @@
-"""List every article an outlet has published since 2017, without fetching any."""
+"""List every article an outlet has published since 2019, without fetching any."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ PERIOD_CLOSED_AFTER = {
 }
 
 HTTP_NOT_FOUND = 404
-# List pages in a row with only pre-2017 articles before the end is accepted.
+# List pages in a row with only articles older than SINCE before the end is accepted.
 OLD_PAGES_TO_STOP = 3
 LOG_EVERY = 50
 
@@ -83,7 +83,7 @@ def _listing(outlet: Outlet, url: str, published: date, precision: str) -> Listi
 
 
 # ---------- SITEMAPS ----------
-def _sitemap_entries(client: PoliteClient, url: str) -> list[dict[str, str]] | None:
+def sitemap_entries(client: PoliteClient, url: str) -> list[dict[str, str]] | None:
     """Fetch a sitemap or sitemap index and return its entries.
 
     Args:
@@ -97,6 +97,7 @@ def _sitemap_entries(client: PoliteClient, url: str) -> list[dict[str, str]] | N
     """
     resp = client.get(url)
     if resp is None or resp.status_code != HTTP_OK:
+        logger.warning('%s: %s', url, 'no answer' if resp is None else resp.status_code)
         return None
     if '<urlset' not in resp.text and '<sitemapindex' not in resp.text:
         return None
@@ -126,7 +127,7 @@ def _period(outlet: Outlet, sitemap_url: str) -> Period | None:
     return None
 
 
-def _sub_sitemaps(
+def sub_sitemaps(
     outlet: Outlet, client: PoliteClient, finished: set[str]
 ) -> list[tuple[str, Period | None]]:
     """Pick the sub-sitemaps that may hold unlisted articles since SINCE.
@@ -143,7 +144,7 @@ def _sub_sitemaps(
         SiteUnavailableError: If the index is missing or has changed format.
 
     """
-    index = _sitemap_entries(client, outlet.base_url + outlet.sitemap) or []
+    index = sitemap_entries(client, outlet.base_url + outlet.sitemap) or []
     urls = [
         entry['loc']
         for entry in index
@@ -160,7 +161,7 @@ def _sub_sitemaps(
     ]
 
 
-def _sitemap_listings(
+def sitemap_listings(
     outlet: Outlet, entries: list[dict[str, str]], period: Period | None
 ) -> Iterator[Listing]:
     """Keep the articles published since SINCE, with their dates and sections.
@@ -208,16 +209,16 @@ def list_sitemaps(outlet: Outlet, client: PoliteClient) -> int:
     added = matched = 0
     unread = []
     with Archive() as archive:
-        todo = _sub_sitemaps(outlet, client, archive.sitemaps_read())
+        todo = sub_sitemaps(outlet, client, archive.sitemaps_read())
         for i, (url, period) in enumerate(todo, 1):
-            entries = _sitemap_entries(client, url)
+            entries = sitemap_entries(client, url)
             if client.stop.is_set():
                 return added
             if entries is None:
                 unread.append(url)
                 logger.warning('%s: could not read %s', outlet.slug, url)
                 continue
-            found = list(_sitemap_listings(outlet, entries, period))
+            found = list(sitemap_listings(outlet, entries, period))
             matched += len(found)
             added += archive.add_listings(outlet.slug, found)
             # An empty result may mean a changed format, so leave it to be read again.
@@ -240,7 +241,7 @@ def list_sitemaps(outlet: Outlet, client: PoliteClient) -> int:
 
 
 # ---------- NUMBERED LIST PAGES ----------
-def _river_listings(
+def river_listings(
     outlet: Outlet, client: PoliteClient, page: int
 ) -> list[Listing] | None:
     """Read the articles linked from one numbered list page.
@@ -266,7 +267,8 @@ def _river_listings(
     if client.stop.is_set() or (resp is not None and resp.status_code == HTTP_NOT_FOUND):
         return None
     if resp is None or resp.status_code != HTTP_OK:
-        message = f'could not read {url}. Run list again to carry on from there'
+        status = 'no answer' if resp is None else resp.status_code
+        message = f'{url}: {status}. Run list again to carry on from there'
         raise SiteUnavailableError(message)
     listings = {}
     for link in BeautifulSoup(resp.text, 'lxml').find_all('a', href=True):
@@ -290,7 +292,7 @@ def list_river(outlet: Outlet, client: PoliteClient) -> int:
     """Queue every article in an outlet's numbered list pages, newest first.
 
     New articles push older ones onto later pages, so a resumed run meets some articles
-    twice but misses none. Once 2017 has been reached, later runs read only as far as the
+    twice but misses none. Once SINCE has been reached, later runs read only as far as the
     first page with nothing new.
 
     Args:
@@ -308,12 +310,12 @@ def list_river(outlet: Outlet, client: PoliteClient) -> int:
         added = old_pages = 0
         seen: set[str] = set()
         while old_pages < OLD_PAGES_TO_STOP:
-            listings = _river_listings(outlet, client, page)
+            listings = river_listings(outlet, client, page)
             if client.stop.is_set():
                 return added
             if listings is None:
                 break
-            # Links pinned to every page would hide that the list has passed 2017.
+            # Links pinned to every page would hide that the list has passed SINCE.
             fresh = [item for item in listings if item.url not in seen]
             seen.update(item.url for item in fresh)
             recent = [item for item in fresh if item.published_at >= SINCE.isoformat()]
@@ -349,7 +351,7 @@ def _river_update(outlet: Outlet, client: PoliteClient, archive: Archive) -> int
     """
     found: list[Listing] = []
     page = 1
-    while listings := _river_listings(outlet, client, page):
+    while listings := river_listings(outlet, client, page):
         recent = [item for item in listings if item.published_at >= SINCE.isoformat()]
         if not archive.missing(item.url for item in recent):
             break

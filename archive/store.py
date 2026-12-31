@@ -247,7 +247,7 @@ class Archive:
             outlet (str): Outlet slug.
 
         Returns:
-            tuple[int, bool]: Next page to read, and whether 2017 was ever reached.
+            tuple[int, bool]: Next page to read, and whether its start was ever reached.
 
         """
         row = self.conn.execute(
@@ -261,7 +261,7 @@ class Archive:
         Args:
             outlet (str): Outlet slug.
             next_page (int): Next page to read.
-            complete (bool): True once 2017 has been reached.
+            complete (bool): True once SINCE has been reached.
 
         """
         with self.conn:
@@ -384,19 +384,22 @@ class Archive:
             'SELECT id, status FROM article WHERE url_canonical = ?', (_canonic_url(url),)
         ).fetchone()
 
-    def latest(self, outlet: str) -> str | None:
-        """Find the newest publication time held for an outlet.
+    def date_range(self, outlet: str, status: str = '') -> tuple[str | None, str | None]:
+        """Find the oldest and newest publication times listed for an outlet.
 
         Args:
             outlet (str): Outlet slug.
+            status (str, optional): Only articles with this status. Defaults to all.
 
         Returns:
-            str | None: ISO datetime, or None if the outlet has no articles.
+            tuple[str | None, str | None]: ISO times, or None for both if there are none.
 
         """
         return self.conn.execute(
-            'SELECT max(published_at) FROM article WHERE outlet = ?', (outlet,)
-        ).fetchone()[0]
+            'SELECT min(published_at), max(published_at) FROM article '
+            "WHERE outlet = ? AND ? IN ('', status)",
+            (outlet, status),
+        ).fetchone()
 
     def counts(self) -> list[tuple[str, str, int, int]]:
         """Count articles by outlet, status and whether the section is core.
