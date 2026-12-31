@@ -101,11 +101,15 @@ def sitemap_entries(client: PoliteClient, url: str) -> list[dict[str, str]] | No
         url (str): Sitemap URL.
 
     Returns:
-        list[dict[str, str]] | None: Entries with loc and lastmod, or None if the
-            sitemap could not be read.
+        list[dict[str, str]] | None: Entries with loc and lastmod, none if there is no
+            such sitemap, or None if it could not be read.
 
     """
     resp = client.get(url)
+    if resp is not None and resp.status_code == HTTP_NOT_FOUND:
+        # RTE's index always lists one sitemap past the end of its archive.
+        logger.warning('%s does not exist, skipping it', url)
+        return []
     if resp is None or resp.status_code != HTTP_OK:
         if not client.stop.is_set():
             logger.warning('%s: %s', url, describe(resp))
@@ -404,7 +408,7 @@ def crawl_list_pages(outlet: Outlet, client: PoliteClient, inventory: Inventory)
         old_pages = 0 if recent else old_pages + 1
         added += inventory.add(recent)
         if page % LOG_EVERY == 0:
-            oldest = min(article.pub_date for article in articles)
+            oldest = min((article.pub_date for article in fresh), default='?')
             logger.info('%s: page %d, back to %s', outlet.slug, page, oldest)
         inventory.finish(_list_page_url(outlet, page))
         page += 1

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 import requests
 from protego import Protego
+from urllib3.exceptions import NewConnectionError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -29,6 +30,8 @@ REQUEST_TIMEOUT = 30
 DELAY_RANGE = (4.0, 6.0)
 
 MAX_RETRIES = 3
+# Retries when no connection can be made at all, waiting about half an hour in total.
+OFFLINE_RETRIES = 10
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 PAUSE_BASE = 10.0
 PAUSE_CAP = 300.0
@@ -53,6 +56,20 @@ def describe(resp: requests.Response | None) -> str:
 
     """
     return 'no answer' if resp is None else str(resp.status_code)
+
+
+def _offline(err: requests.RequestException) -> bool:
+    """Check whether no connection could be made, as when the internet is down.
+
+    Args:
+        err (requests.RequestException): Error from a request.
+
+    Returns:
+        bool: True if the request never reached the site.
+
+    """
+    cause = err.args[0] if err.args else None
+    return isinstance(getattr(cause, 'reason', None), NewConnectionError)
 
 
 class PoliteClient:
@@ -131,6 +148,8 @@ class PoliteClient:
     def get(self, url: str) -> requests.Response | None:
         """Wait the polite delay, then fetch, retrying temporary failures.
 
+        A lost internet connection is waited out for longer than a site's own failures.
+
         Args:
             url (str): URL to fetch.
 
@@ -140,7 +159,8 @@ class PoliteClient:
 
         """
         self.stop.wait(random.uniform(*self._delay_range))
-        for attempt in range(MAX_RETRIES + 1):
+        retries = MAX_RETRIES
+        for attempt in range(OFFLINE_RETRIES + 1):
             if self.stop.is_set():
                 return None
             pause = min(PAUSE_BASE * 2**attempt, PAUSE_CAP)
@@ -148,8 +168,9 @@ class PoliteClient:
                 resp = self._session.get(url, timeout=REQUEST_TIMEOUT)
             except requests.RequestException as err:
                 logger.warning('no answer from %s (%s)', url, err)
+                retries = OFFLINE_RETRIES if _offline(err) else MAX_RETRIES
             else:
-                if resp.status_code not in RETRY_STATUSES or attempt == MAX_RETRIES:
+                if resp.status_code not in RETRY_STATUSES or attempt >= MAX_RETRIES:
                     # Without a declared charset, requests would guess Latin-1.
                     if 'charset' not in resp.headers.get('Content-Type', '').lower():
                         resp.encoding = 'utf-8'
@@ -158,8 +179,9 @@ class PoliteClient:
                 if retry_after.isdigit():
                     pause = min(max(pause, float(retry_after)), PAUSE_CAP)
                 logger.warning('%d from %s', resp.status_code, url)
-            if attempt < MAX_RETRIES:
-                self.stop.wait(pause)
+            if attempt >= retries:
+                break
+            self.stop.wait(pause)
         return None
 
 
