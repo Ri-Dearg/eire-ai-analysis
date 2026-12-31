@@ -31,11 +31,14 @@ _EXAMINER_ARTICLE_RE = re.compile(
 )
 # Old Irish Times URLs end in an ID (-1.2994162), newer ones carry the date.
 _IRISH_TIMES_ARTICLE_RE = re.compile(
-    r'^https?://(?:www\.)?irishtimes\.com/(?!podcasts?/|video/|crosswords-puzzles/)'
+    r'^https?://(?:www\.)?irishtimes\.com/'
+    r'(?!competitions/|crosswords-puzzles/|podcasts?/|video/)'
     r'(?:[^/]+/)+(?:\d{4}/\d{2}/\d{2}/[^/]+/?|[^/]+-1\.\d+)$'
 )
+# Slugs ending in 'newsletter' or 'sign-up' are The Journal's newsletter forms.
 _THE_JOURNAL_ARTICLE_RE = re.compile(
     r'^https?://(?:www\.)?thejournal\.ie/(?:[^/]+/)*'
+    r'(?![^/]*(?:newsletter|sign-up)(?:-\d)?-\d{5,}-)'
     r'[^/]+-\d{5,}-(?P<month>[A-Z][a-z]{2})(?P<year>\d{4})/?$'
 )
 _BREAKINGNEWS_ARTICLE_RE = re.compile(
@@ -66,8 +69,9 @@ class Outlet:
         sub_sitemap_re (re.Pattern[str] | None): Sub-sitemaps to follow. Named groups
             year plus quarter, or month and day, give the publication period.
         article_re (re.Pattern[str] | None): A URL must match this to be an article.
-        date_source (str): 'url' (exact day in the URL), 'sitemap' (the period in the
-            sub-sitemap's name) or 'lastmod' (last update, if nothing else is given).
+        date_source (str): 'url' (exact day in the URL, or the sitemap's period if it has
+            none), 'sitemap' (the period in the sub-sitemap's name) or 'lastmod' (last
+            update, if nothing else is given).
         section (Callable[[str], str] | None): Reads the section from a URL.
         subscriber_only (Callable[[str], bool] | None): True if a page's HTML says the
             article is for subscribers only. Its content is then not kept.
@@ -209,7 +213,7 @@ OUTLETS: dict[str, Outlet] = {
                 r'/sitemap\d?/(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2})/$'
             ),
             article_re=_IRISH_TIMES_ARTICLE_RE,
-            date_source='sitemap',
+            date_source='url',
             section=_first_segment,
             subscriber_only=_irish_times_subscriber_only,
         ),

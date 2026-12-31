@@ -254,8 +254,9 @@ def sitemap_articles(
         url = entry['loc']
         if not outlet.article_re or not outlet.article_re.match(url):
             continue
-        if outlet.date_source == 'url':
-            published, precision = _date_from_url(url), 'day'
+        in_url = _date_from_url(url) if outlet.date_source == 'url' else None
+        if in_url:
+            published, precision = in_url, 'day'
         elif outlet.date_source == 'lastmod':
             published, precision = date_from_lastmod(entry['lastmod']), 'updated'
         else:
