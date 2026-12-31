@@ -74,16 +74,15 @@ Each stage is its own package, running as a sequence of commands and any stage c
 
 | Stage | Command | Purpose |
 | --- | --- | --- |
-| Crawl | `python -m crawl` | Walks sitemaps for article URLs |
+| Crawl | `python -m crawl` | Lists every article URL since 2019 at ten outlets, from sitemaps, public APIs and list pages |
 | Sample | `python -m sample` | Draws a month-stratified sample per outlet |
-| Scrape | `python -m scrape` | Fetches and stores raw HTML in SQLite, canonicalising URLs and deduplicating |
+| Scrape | `python -m scrape` | Fetches and stores raw HTML in SQLite, canonicalising URLs and deduplicating. `--all` fetches every listed article instead of the sample |
 | Postprocess | `python -m postprocess` | Extracts bodies, strips template tails, applies the drop rules, builds the corpus |
 | Detect | `python -m detect` | Scores the corpus with four detectors |
 | Calibrate | `python -m calibrate` | Sets a threshold per outlet, then measures the differences between them |
 | Generate | `generate/` | Writes AI articles from the corpus's own headlines, to measure AI detection |
 | Classify | `python -m classify` | Trains and cross-validates the classifiers |
 | Dashboard | `python -m dashboard` | Serves the Streamlit evidence explorer |
-| Archive | `python -m archive` | Collects every article since 2019 into its own database, separate from the corpus above |
 
 **Detection.** Four detectors score every article: raw perplexity, [Fast-DetectGPT][1], [Binoculars][2] and [RADAR][3]. Outlets are scored against their own baseline, so prose and style that reads as predictable cannot masquerade as AI. RADAR is scored and reported but left out of the ensemble as RADAR is too length-confounded for practical use.
 
@@ -91,16 +90,16 @@ Each stage is its own package, running as a sequence of commands and any stage c
 
 **Classification.** Two classifiers were trained on the generated set and cross-validated: TF-IDF, and a frozen DistilBERT encoder. Both beat the 0.85 F1 target set in the proposal. A DeBERTa-v3-base fine-tune was attempted and abandoned on an unresolved MPS optimiser fault; `classify/train.py` is still here.
 
-**The archive crawl.** `archive/` lists and fetches every article an outlet has published since 1 January 2019, rather than a sample. It covers the four outlets above plus the Irish Times, The Journal, BreakingNews.ie, The Burkean, Village and The Ditch. WordPress outlets are read through their public API, 100 articles per request. The others are fetched page by page, in a fixed random order so that a part-finished crawl is still a random sample. Subscriber-only articles are not kept. It obeys robots.txt, waits 4 to 6 seconds between requests to a site, and stops when a site refuses.
+**Collecting everything.** The corpus above is a sample from four outlets. The crawl now lists every article since 1 January 2019, and adds the Irish Times, The Journal, BreakingNews.ie, The Burkean, Village and The Ditch. It keeps its files in `data/archive/`, so the corpus stays as it is.
 
 ```
-python -m archive check     # try every live site in about a minute, saving nothing
-python -m archive list      # collect every article's URL and date
-python -m archive fetch     # fetch the articles, resuming where the last run stopped
-python -m archive status    # progress and time left
+python -m crawl --check     # try every live site in about a minute, saving nothing
+python -m crawl             # list every article: data/archive/<outlet>_inventory.csv
+python -m scrape --all      # fetch them all: data/archive/archive.db
+python -m scrape --status   # progress and time left
 ```
 
-Everything is stored in `data/archive.db`, which is not distributed.
+Both stages resume where they stopped, obey robots.txt, wait 4 to 6 seconds between requests to a site, and leave a site alone when it refuses. Pages are fetched in a fixed random order, so a part-finished run is still a random sample. Subscriber-only articles are not kept. Some sites only give an article's month or quarter in advance, and the inventory's `precision` column says so.
 
 ## The Dashboard
 

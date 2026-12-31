@@ -1,11 +1,11 @@
-"""Settings for each outlet in the archive crawl.
+"""Settings for each outlet: where its articles are listed and what counts as one.
 
 An outlet's articles are listed in one of three ways:
 
 - 'wp-rest': WordPress sites have a public API that returns 100 articles per request,
   first as URLs and then in full, so the whole archive takes minutes to fetch.
 - 'sitemap': the sitemaps list every URL, then each article page is fetched in turn.
-- 'river': The Journal's sitemap covers only the last few days, so its URLs are read
+- 'pages': The Journal's sitemap covers only the last few days, so its URLs are read
   from the numbered pages of its front-page article list instead.
 """
 
@@ -16,12 +16,11 @@ from dataclasses import dataclass
 from datetime import date
 from typing import TYPE_CHECKING
 
-from sample.sample import EXAMINER_EXCLUDE, RTE_EXCLUDE
-
 if TYPE_CHECKING:
+    import argparse
     from collections.abc import Callable
 
-# First day of the archive.
+# First publication day to collect.
 SINCE = date(2019, 1, 1)
 
 _RTE_ARTICLE_RE = re.compile(
@@ -57,9 +56,9 @@ class Outlet:
     """How to collect one outlet.
 
     Attributes:
-        slug (str): Outlet name in the archive DB (matches dataset.db where shared).
+        slug (str): Outlet name in the database and in file names.
         base_url (str): Outlet root.
-        method (str): 'wp-rest', 'sitemap' or 'river'.
+        method (str): 'wp-rest', 'sitemap' or 'pages'.
         sitemap (str): Path of the sitemap index ('sitemap' only).
         sub_sitemap_re (re.Pattern[str] | None): Sub-sitemaps to follow. Named groups
             year plus quarter, or month and day, give the publication period.
@@ -67,8 +66,6 @@ class Outlet:
         date_source (str): 'url' (exact day in the URL), 'sitemap' (the period in the
             sub-sitemap's name) or 'lastmod' (last update, if nothing else is given).
         section (Callable[[str], str] | None): Reads the section from a URL.
-        core (Callable[[str], bool] | None): True for the kinds of section the capstone
-            sampled, which are fetched first.
         subscriber_only (Callable[[str], bool] | None): True if a page's HTML says the
             article is for subscribers only. Its content is then not kept.
 
@@ -82,7 +79,6 @@ class Outlet:
     article_re: re.Pattern[str] | None = None
     date_source: str = ''
     section: Callable[[str], str] | None = None
-    core: Callable[[str], bool] | None = None
     subscriber_only: Callable[[str], bool] | None = None
 
 
@@ -126,33 +122,6 @@ def _rte_section(url: str) -> str:
     if top != 'news' or second.isdigit():
         return top
     return f'news/{second}'
-
-
-def _rte_core(section: str) -> bool:
-    """Check whether the capstone sampled this RTE section.
-
-    Args:
-        section (str): Section from _rte_section.
-
-    Returns:
-        bool: True for English-language news outside the excluded categories.
-
-    """
-    top, _, category = section.partition('/')
-    return top == 'news' and category != 'nuacht' and category not in RTE_EXCLUDE
-
-
-def _core_section(section: str) -> bool:
-    """Apply the capstone's Examiner exclusions (sport, business, property and so on).
-
-    Args:
-        section (str): First path segment.
-
-    Returns:
-        bool: True unless the section was excluded.
-
-    """
-    return section not in EXAMINER_EXCLUDE
 
 
 def _the_journal_section(url: str) -> str:
@@ -217,7 +186,6 @@ OUTLETS: dict[str, Outlet] = {
             article_re=_RTE_ARTICLE_RE,
             date_source='url',
             section=_rte_section,
-            core=_rte_core,
         ),
         Outlet(
             slug='irish_examiner',
@@ -230,7 +198,6 @@ OUTLETS: dict[str, Outlet] = {
             article_re=_EXAMINER_ARTICLE_RE,
             date_source='sitemap',
             section=_first_segment,
-            core=_core_section,
             subscriber_only=_examiner_subscriber_only,
         ),
         Outlet(
@@ -244,13 +211,12 @@ OUTLETS: dict[str, Outlet] = {
             article_re=_IRISH_TIMES_ARTICLE_RE,
             date_source='sitemap',
             section=_first_segment,
-            core=_core_section,
             subscriber_only=_irish_times_subscriber_only,
         ),
         Outlet(
             slug='the_journal',
             base_url='https://www.thejournal.ie',
-            method='river',
+            method='pages',
             article_re=_THE_JOURNAL_ARTICLE_RE,
             section=_the_journal_section,
         ),
@@ -265,7 +231,6 @@ OUTLETS: dict[str, Outlet] = {
             article_re=_BREAKINGNEWS_ARTICLE_RE,
             date_source='sitemap',
             section=_first_segment,
-            core=_core_section,
         ),
         Outlet(
             slug='the_ditch',
@@ -278,3 +243,31 @@ OUTLETS: dict[str, Outlet] = {
         ),
     )
 }
+
+
+def add_outlet_option(parser: argparse.ArgumentParser) -> None:
+    """Add the --outlet option shared by the crawl and scrape commands.
+
+    Args:
+        parser (argparse.ArgumentParser): Command line parser.
+
+    """
+    parser.add_argument(
+        '--outlet',
+        action='append',
+        choices=tuple(OUTLETS),
+        help='only this outlet (repeat for more)',
+    )
+
+
+def chosen(names: list[str] | None) -> list[Outlet]:
+    """Pick the outlets to run.
+
+    Args:
+        names (list[str] | None): Outlets named on the command line.
+
+    Returns:
+        list[Outlet]: Named outlets, or all of them.
+
+    """
+    return [OUTLETS[name] for name in dict.fromkeys(names or OUTLETS)]

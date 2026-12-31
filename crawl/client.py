@@ -1,21 +1,28 @@
-"""Slow, identifiable HTTP client that obeys robots.txt and stops when refused."""
+"""Slow, identifiable HTTP client that obeys robots.txt, with one thread per site."""
 
 from __future__ import annotations
 
 import logging
 import random
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, wait
 from http.cookiejar import DefaultCookiePolicy
+from threading import Event
 from typing import TYPE_CHECKING
 
 import requests
 from protego import Protego
 
-from crawl.crawler import USER_AGENT
-
 if TYPE_CHECKING:
-    from threading import Event
+    from collections.abc import Callable
+
+    from crawl.outlets import Outlet
 
 logger = logging.getLogger(__name__)
+
+USER_AGENT = (
+    'CapstoneResearchBot/0.1 (HDip Data Analytics, DBS; contact: 20074605@mydbs.ie)'
+)
 
 REQUEST_TIMEOUT = 30
 # Seconds between requests to one site (min, max). A longer Crawl-delay wins.
@@ -26,12 +33,26 @@ RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 PAUSE_BASE = 10.0
 PAUSE_CAP = 300.0
 
+HTTP_OK = 200
 HTTP_CLIENT_ERROR = 400
 HTTP_SERVER_ERROR = 500
 
 
 class SiteUnavailableError(RuntimeError):
     """Raised when a site cannot, or should not, be crawled at the moment."""
+
+
+def describe(resp: requests.Response | None) -> str:
+    """Name a response's status for a log or error message.
+
+    Args:
+        resp (requests.Response | None): Response, or None if the site didn't answer.
+
+    Returns:
+        str: The status code, or 'no answer'.
+
+    """
+    return 'no answer' if resp is None else str(resp.status_code)
 
 
 class PoliteClient:
@@ -140,3 +161,48 @@ class PoliteClient:
             if attempt < MAX_RETRIES:
                 self.stop.wait(pause)
         return None
+
+
+def run_each(outlets: list[Outlet], job: Callable[[Outlet, PoliteClient], object]) -> int:
+    """Run a job for several outlets at once, one thread and one session per site.
+
+    Args:
+        outlets (list[Outlet]): Outlets to run.
+        job (Callable[[Outlet, PoliteClient], object]): Work to do for each.
+
+    Returns:
+        int: How many outlets stopped with a problem.
+
+    """
+    stop = Event()
+
+    def run(outlet: Outlet) -> bool:
+        """Run one outlet and report how it ended.
+
+        Args:
+            outlet (Outlet): Outlet to run.
+
+        Returns:
+            bool: True if it finished without a problem.
+
+        """
+        try:
+            result = job(outlet, PoliteClient(outlet.base_url, stop))
+        except SiteUnavailableError as err:
+            logger.error('%s stopped: %s', outlet.slug, err)  # noqa: TRY400
+            return False
+        logger.info(
+            '%s finished: %s',
+            outlet.slug,
+            dict(result) if isinstance(result, Counter) else result,
+        )
+        return True
+
+    with ThreadPoolExecutor(max_workers=max(len(outlets), 1)) as pool:
+        futures = [pool.submit(run, outlet) for outlet in outlets]
+        try:
+            wait(futures)
+        except KeyboardInterrupt:
+            logger.info('stopping after the current requests')
+            stop.set()
+        return sum(not future.result() for future in futures)

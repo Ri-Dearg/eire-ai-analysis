@@ -5,24 +5,21 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
-from bs4 import BeautifulSoup
-
-from archive.client import SiteUnavailableError
-from archive.listing import (
-    river_listings,
+from crawl.client import HTTP_OK, SiteUnavailableError, describe
+from crawl.crawler import (
+    list_page_articles,
+    sitemap_articles,
     sitemap_entries,
-    sitemap_listings,
     sub_sitemaps,
 )
-from archive.wordpress import posts_after
-from crawl.crawler import HTTP_OK
+from crawl.wordpress import walk_posts
 from postprocess.parse import best_article_body, strip_style_scripts
-from scrape.gript_rest import _rendered
+from scrape.gript_rest import _rendered, _strip_html
 
 if TYPE_CHECKING:
-    from archive.client import PoliteClient
-    from archive.outlets import Outlet
-    from archive.store import Listing
+    from crawl.client import PoliteClient
+    from crawl.inventory import Article
+    from crawl.outlets import Outlet
 
 # An article with fewer words than this suggests the page arrived without its text.
 MIN_WORDS = 50
@@ -46,12 +43,9 @@ def _check_wordpress(client: PoliteClient) -> str:
 
     """
     month_ago = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=30)
-    posts = posts_after(client, month_ago)
+    posts = next(walk_posts(client, month_ago, ('date', 'link', 'content')), [])
     words = max(
-        (
-            len(BeautifulSoup(_rendered(post['content']), 'lxml').get_text(' ').split())
-            for post in posts
-        ),
+        (len(_strip_html(_rendered(post['content'])).split()) for post in posts),
         default=0,
     )
     if words < MIN_WORDS:
@@ -60,7 +54,7 @@ def _check_wordpress(client: PoliteClient) -> str:
     return f'{len(posts)} recent articles listed, the longest has {words:,} words'
 
 
-def _recent_listings(outlet: Outlet, client: PoliteClient) -> list[Listing]:
+def _recent_articles(outlet: Outlet, client: PoliteClient) -> list[Article]:
     """List articles from the outlet's newest sitemap or list page that has any.
 
     Args:
@@ -68,11 +62,11 @@ def _recent_listings(outlet: Outlet, client: PoliteClient) -> list[Listing]:
         client (PoliteClient): The outlet's session.
 
     Returns:
-        list[Listing]: Articles found.
+        list[Article]: Articles found.
 
     """
-    if outlet.method == 'river':
-        return river_listings(outlet, client, 1) or []
+    if outlet.method == 'pages':
+        return list_page_articles(outlet, client, 1) or []
     newest_first = sorted(
         sub_sitemaps(outlet, client, set()),
         key=lambda item: item[1].start.isoformat() if item[1] else '',
@@ -81,8 +75,8 @@ def _recent_listings(outlet: Outlet, client: PoliteClient) -> list[Listing]:
     # The newest can be empty, for example just after midnight.
     for url, period in newest_first[:SITEMAPS_TO_TRY]:
         entries = sitemap_entries(client, url) or []
-        if listings := list(sitemap_listings(outlet, entries, period)):
-            return listings
+        if articles := list(sitemap_articles(outlet, entries, period)):
+            return articles
     return []
 
 
@@ -100,13 +94,13 @@ def _check_pages(outlet: Outlet, client: PoliteClient) -> str:
         SiteUnavailableError: If no article can be listed or read.
 
     """
-    listings = _recent_listings(outlet, client)
+    articles = _recent_articles(outlet, client)
     problem = 'no articles listed'
-    allowed = [item for item in listings if client.allowed(item.url)]
+    allowed = [item for item in articles if client.allowed(item.url)]
     for item in allowed[:ARTICLES_TO_TRY]:
         resp = client.get(item.url)
         if resp is None or resp.status_code != HTTP_OK:
-            problem = f'{item.url}: {"no answer" if resp is None else resp.status_code}'
+            problem = f'{item.url}: {describe(resp)}'
             continue
         if outlet.subscriber_only and outlet.subscriber_only(resp.text):
             problem = 'only subscriber articles found, try again'
@@ -114,7 +108,7 @@ def _check_pages(outlet: Outlet, client: PoliteClient) -> str:
         words = len(best_article_body(strip_style_scripts(resp.text)).split())
         if words >= MIN_WORDS:
             return (
-                f'{len(listings):,} recent articles listed, one read has {words:,} words'
+                f'{len(articles):,} recent articles listed, one read has {words:,} words'
             )
         problem = f'{item.url} held only {words} words'
     raise SiteUnavailableError(problem)
