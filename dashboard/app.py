@@ -1,12 +1,11 @@
-# ruff: noqa: RUF001, RUF002  (en dashes and multiplication signs are in labels)
-"""Streamlit dashboard: AI-likelihood over the Irish-news corpus (local-only)."""
+# ruff: noqa: RUF001  (minus signs are intentional in labels)
+"""Streamlit dashboard: AI-likelihood over the Irish-news corpus."""
 
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NamedTuple
 
 import pandas as pd
 import streamlit as st
@@ -17,23 +16,24 @@ import streamlit as st
 if __package__ in {None, ''}:  # pragma: no cover - import-path bootstrap
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from dashboard import divergence, results, theming
-from dashboard import filters as filters_module
+from dashboard import charts, divergence, filters, results, summary, theming
+from dashboard.sources import source
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from dashboard.filters import Filters
 
 # ---------- DIRECTORIES ----------
-ROOT = Path(__file__).resolve().parent.parent
-SCORED = ROOT / 'data' / 'corpus_scored.csv'
+SCORED = source('corpus_scored.csv')
 
 CORPUS_ROWS: Final = 44_864
 PER_CELL: Final = 5_608
-CHATGPT_RELEASE: Final = '30 Nov 2022'
 
-BANNER: Final = (
-    'Detector scores are a **lower bound**, not a count. Pre-ChatGPT articles are a '
-    'false-positive control. All processing is local; no article text is loaded.'
+# On a touch screen the table toolbar never hides, and it covers the heading above.
+PHONE_STYLE: Final = (
+    '<style>@media (max-width: 640px) '
+    '{[data-testid="stElementToolbar"] {display: none;}}</style>'
 )
 
 DETECTOR_COLUMN: Final = {
@@ -65,425 +65,373 @@ def load() -> pd.DataFrame:
     """
     if not SCORED.exists():
         return pd.DataFrame(columns=list(REQUIRED_COLUMNS))
-    frame = pd.read_csv(SCORED)
+    # Read by name, so the byline and URL columns never reach the app.
+    frame = pd.read_csv(SCORED, usecols=list(REQUIRED_COLUMNS))
     frame['word_count'] = pd.to_numeric(frame['word_count'], errors='coerce')
     frame['is_wire'] = pd.to_numeric(frame['is_wire'], errors='coerce').fillna(0)
     return frame
 
 
-def _score_columns(filters: Filters) -> list[str]:
-    """Return the score columns for the selected detectors that the corpus carries.
-
-    Args:
-        filters (Filters): The active filter state.
-
-    Returns:
-        list[str]: Column names.
-
-    """
-    return [DETECTOR_COLUMN[detector] for detector in filters.ordered_detectors()]
+# ---------- CORPUS PAGES ----------
+def _none_match() -> None:
+    """Say that the filters leave no articles."""
+    st.info('No articles match the current filters.', icon=':material/filter_alt_off:')
 
 
-def _grouped_box(
-    frame: pd.DataFrame, column: str, title: str, ylabel: str, filters: Filters
-) -> None:
-    """Draw a box plot of one column by outlet × period.
+def page_overview(frame: pd.DataFrame, _filters: Filters) -> None:
+    """Show how many articles there are, from when, and how long they are.
 
     Args:
         frame (pd.DataFrame): The filtered corpus.
-        column (str): Column to plot.
-        title (str): Plot title.
-        ylabel (str): Y-axis label.
-        filters (Filters): The active filter state, for outlet order and colour.
+        _filters (Filters): Unused: the corpus arrives already filtered.
 
     """
-    periods = ('pre', 'post') if filters.period == 'both' else (filters.period,)
-    present = [outlet for outlet in filters.outlets if outlet in set(frame['outlet'])]
-    if not present:
-        st.info(
-            'No articles match the current filters.', icon=':material/filter_alt_off:'
-        )
-        return
-
-    figure, axis = theming.figure(width=10, height=4.5)
-    colours = theming.palette()
-    shade = theming.ink()
-    positions, data, patches, ticks = [], [], [], []
-    position = 0.0
-    for outlet in present:
-        for period in periods:
-            cell = frame[(frame['outlet'] == outlet) & (frame['period'] == period)]
-            data.append(cell[column].dropna())
-            positions.append(position)
-            patches.append(colours[outlet] if period == 'post' else shade['neutral'])
-            ticks.append((position, period.upper()))
-            position += 1
-        axis.text(
-            position - (len(periods) + 1) / 2,
-            -0.22,
-            theming.OUTLET_LABEL[outlet],
-            ha='center',
-            fontsize=10,
-            transform=axis.get_xaxis_transform(),
-        )
-        position += 0.6
-
-    if not any(len(series) for series in data):
-        st.info(
-            'No scored articles match the current filters.',
-            icon=':material/filter_alt_off:',
-        )
-        return
-    plot = axis.boxplot(
-        data,
-        positions=positions,
-        patch_artist=True,
-        showfliers=False,
-        widths=0.7,
-        medianprops={'color': shade['text'], 'linewidth': 1.6},
-        whiskerprops={'color': shade['axis']},
-        capprops={'color': shade['axis']},
-        boxprops={'color': shade['axis']},
-    )
-    for patch, colour in zip(plot['boxes'], patches, strict=True):
-        patch.set_facecolor(colour)
-        patch.set_alpha(0.85)
-    axis.set_xticks([tick for tick, _ in ticks])
-    axis.set_xticklabels([label for _, label in ticks], fontsize=9)
-    axis.set_ylabel(ylabel)
-    if title:
-        axis.set_title(title)
-    theming.show(figure)
-
-
-# ---------- EXPLORER PAGES ----------
-def page_overview(frame: pd.DataFrame, filters: Filters) -> None:
-    """Show corpus composition and the length picture.
-
-    Args:
-        frame (pd.DataFrame): The filtered corpus.
-        filters (Filters): The active filter state.
-
-    """
-    st.subheader('Corpus composition')
-    columns = st.columns(4)
-    columns[0].metric('Articles (filtered)', f'{len(frame):,}')
-    columns[1].metric('Outlets', frame['outlet'].nunique())
-    columns[2].metric(
-        'Median words', f'{frame["word_count"].median():,.0f}' if len(frame) else '—'
-    )
-    columns[3].metric(
-        'Wire share', f'{frame["is_wire"].mean():.1%}' if len(frame) else '—'
-    )
     if frame.empty:
-        st.info(
-            'No articles match the current filters.', icon=':material/filter_alt_off:'
-        )
+        _none_match()
         return
+    columns = st.columns(3)
+    columns[0].metric('Articles', f'{len(frame):,}')
+    columns[1].metric('Median words', f'{frame["word_count"].median():,.0f}')
+    columns[2].metric('Wire copy', f'{frame["is_wire"].mean():.0%}')
 
-    composition = (
-        frame.pivot_table(index='outlet', columns='period', aggfunc='size', fill_value=0)
-        .reindex([o for o in theming.OUTLETS if o in set(frame['outlet'])])
-        .dropna(how='all')
+    st.subheader('Articles by year')
+    years = frame['published_date'].str[:4].astype(int).rename('x')
+    names = frame['outlet'].map(theming.OUTLET_LABEL).rename('series')
+    counts = frame.groupby([years, names]).size().rename('y').reset_index()
+    colours = theming.palette()
+    labels = theming.OUTLET_LABEL
+    charts.lines(
+        counts,
+        {labels[outlet]: colours[outlet] for outlet in theming.OUTLETS},
+        y_title='articles',
+        fmt=',',
+        axis_fmt=',.0f',
+        dashed=[labels[o] for o in theming.OUTLETS if theming.CATEGORY[o] == 'legacy'],
     )
-    composition.index = theming.label_outlets(composition.index)
-    st.bar_chart(composition, height=260)
     st.caption(
-        f'The frozen corpus is {CORPUS_ROWS:,} articles, {PER_CELL:,} per outlet per '
-        f'period, split at the ChatGPT release ({CHATGPT_RELEASE}). Any imbalance above '
-        'is the filters, not the corpus.'
+        f'The full set is {CORPUS_ROWS:,} articles: {PER_CELL:,} from each outlet before '
+        'ChatGPT and the same number after. 2026 runs to the start of June. Gript has '
+        'few articles from 2019, so more of its earlier half comes from 2022.'
     )
-    st.divider()
-    st.subheader('Article length by outlet × period')
-    _grouped_box(frame, 'word_count', '', 'words per article', filters)
+    st.subheader('Article length')
+    charts.boxes(frame, 'word_count', y_title='words', fmt=',.0f', axis_fmt=',.0f')
 
 
-def page_detectors(frame: pd.DataFrame, filters: Filters) -> None:
-    """Show raw score distributions for one detector.
+def page_detectors(frame: pd.DataFrame, _filters: Filters) -> None:
+    """Show the raw score distributions for one detector.
 
     Args:
         frame (pd.DataFrame): The filtered corpus.
-        filters (Filters): The active filter state.
+        _filters (Filters): Unused: the corpus arrives already filtered.
 
     """
-    st.subheader('Raw detector score distributions')
     detector = st.selectbox(
         'Detector',
-        filters.ordered_detectors(),
+        theming.ALL_DETECTORS,
         format_func=theming.DETECTOR_LABEL.get,
         key='explorer_detector',
     )
-    column = DETECTOR_COLUMN[detector]
-    if column not in frame.columns:
-        st.info('The scored corpus does not carry that column.')
+    if frame.empty:
+        _none_match()
         return
-    scored = frame[frame[column].notna()]
     if detector == 'radar':
         st.warning(
-            'RADAR is shown for completeness and is **excluded from the reported '
-            "ensemble** — AUC 0.4317 against The Liberal's human anchor, i.e. worse "
-            'than chance on the outlet that matters most. Raise the **minimum word '
-            'count** to ~300 and watch The Liberal PRE box collapse: the spike is a '
-            'short-text false positive, not pre-2022 AI.'
+            'RADAR was left out of the reported results. It does worse than chance on '
+            "The Liberal's human articles (AUC 0.43), because it scores short articles "
+            'as AI. Raise the minimum word count to about 300 and its high scores for '
+            'The Liberal before ChatGPT drop away.'
         )
-    st.caption(
-        f'{len(scored):,} of {len(frame):,} filtered articles carry a '
-        f'{theming.DETECTOR_LABEL[detector]} score.'
+    charts.boxes(
+        frame, DETECTOR_COLUMN[detector], y_title='score', fmt='.2f', axis_fmt='~g'
     )
-    _grouped_box(scored, column, theming.DETECTOR_LABEL[detector], 'score', filters)
     st.caption(
-        'Raw scores, higher = more AI-like. They are **not** calibrated probabilities '
-        'and are not comparable across detectors — the Calibration page is where they '
-        'become comparable.'
+        'Higher means more AI-like to that detector. The scores are not percentages, and '
+        'one detector cannot be compared with another.'
     )
 
 
 def page_comparison(frame: pd.DataFrame, filters: Filters) -> None:
-    """Show the legacy vs counter-consensus summary over raw scores.
+    """Show median scores for the two groups of outlets.
 
     Args:
         frame (pd.DataFrame): The filtered corpus.
         filters (Filters): The active filter state.
 
     """
-    st.subheader('Legacy vs counter-consensus')
-    columns = _score_columns(filters)
-    if frame.empty or not columns:
-        st.info(
-            'No articles match the current filters.', icon=':material/filter_alt_off:'
-        )
+    if frame.empty:
+        _none_match()
         return
-    medians = frame.groupby(['category', 'period'])[columns].median().round(4)
-    medians.columns = [
-        theming.DETECTOR_LABEL[name.removesuffix('_score')] for name in medians.columns
+    detectors = filters.ordered_detectors()
+    grouped = frame.groupby(['category', 'period'])
+    table = grouped[[DETECTOR_COLUMN[detector] for detector in detectors]].median()
+    table.columns = [theming.DETECTOR_LABEL[detector] for detector in detectors]
+    table['Articles'] = grouped.size()
+    order = [
+        (category, period)
+        for category in dict.fromkeys(theming.CATEGORY.values())
+        for period in theming.PERIOD_LABEL
+        if (category, period) in table.index
     ]
-    st.dataframe(medians, width='stretch')
-    counts = frame.groupby(['category', 'period']).size().rename('articles')
-    st.dataframe(counts.to_frame().T, width='stretch')
-    st.caption(
-        'Medians of **raw** detector scores under the current filters — a descriptive '
-        'summary, not the test. The pre-specified comparison is a Mann-Whitney U with '
-        "Cliff's δ and lives on the **Effect sizes** page; a difference in medians here "
-        'carries no significance claim.'
-    )
-
-
-def page_articles(frame: pd.DataFrame, filters: Filters) -> None:
-    """Show the article-level drill-down: metadata and scores only.
-
-    Args:
-        frame (pd.DataFrame): The filtered corpus.
-        filters (Filters): The active filter state.
-
-    """
-    st.subheader('Articles')
-    columns = [
-        'article_id',
-        'outlet',
-        'published_date',
-        'section',
-        'word_count',
-        'is_wire',
-        *_score_columns(filters),
-    ]
-    present = [name for name in columns if name in frame.columns]
-    show = frame[present].copy()
-    if 'outlet' in show.columns:
-        show['outlet'] = show['outlet'].map(theming.OUTLET_LABEL).fillna(show['outlet'])
+    table = table.reindex(order).reset_index()
+    table['category'] = table['category'].map(theming.CATEGORY_LABEL)
+    table['period'] = table['period'].map(theming.PERIOD_LABEL)
     st.dataframe(
-        show,
+        table,
         width='stretch',
         hide_index=True,
-        height=520,
         column_config={
-            'article_id': st.column_config.NumberColumn('id', format='%d'),
-            'word_count': st.column_config.NumberColumn('words', format='%d'),
-            'is_wire': st.column_config.CheckboxColumn('wire'),
+            'category': 'Outlets',
+            'period': 'Period',
+            'Articles': st.column_config.NumberColumn(format='localized'),
             **{
-                DETECTOR_COLUMN[detector]: st.column_config.NumberColumn(
-                    theming.DETECTOR_LABEL[detector], format='%.3f'
+                theming.DETECTOR_LABEL[detector]: st.column_config.NumberColumn(
+                    format='%.3f'
                 )
-                for detector in filters.ordered_detectors()
+                for detector in detectors
             },
         },
     )
     st.caption(
-        f'{len(show):,} rows. No article text is stored in this app — metadata and '
-        'scores only, which is the constraint the corpus was collected under.'
+        'Median raw scores, where higher means more AI-like. This is a summary and not a '
+        'test. The test is on the Effect sizes page.'
+    )
+
+
+def page_articles(frame: pd.DataFrame, filters: Filters) -> None:
+    """Show one row per article: metadata and scores only.
+
+    Args:
+        frame (pd.DataFrame): The filtered corpus.
+        filters (Filters): The active filter state.
+
+    """
+    detectors = filters.ordered_detectors()
+    show = pd.DataFrame(
+        {
+            'id': frame['article_id'],
+            'Outlet': frame['outlet'].map(theming.OUTLET_LABEL),
+            'Published': pd.to_datetime(frame['published_date'], errors='coerce'),
+            'Section': frame['section'].str.replace('|', ', ', regex=False),
+            'Words': frame['word_count'],
+            'Wire copy': frame['is_wire'].astype(bool),
+            **{
+                theming.DETECTOR_LABEL[detector]: frame[DETECTOR_COLUMN[detector]]
+                for detector in detectors
+            },
+        }
+    )
+    st.caption(
+        f'{len(show):,} articles. Click a column heading to sort. No article text or '
+        'author name is stored in this app.'
+    )
+    st.dataframe(
+        show,
+        width='stretch',
+        hide_index=True,
+        height=560,
+        column_config={
+            'id': st.column_config.NumberColumn(format='%d'),
+            'Published': st.column_config.DateColumn(format='D MMM YYYY'),
+            'Words': st.column_config.NumberColumn(format='localized'),
+            **{
+                theming.DETECTOR_LABEL[detector]: st.column_config.NumberColumn(
+                    format='%.3f'
+                )
+                for detector in detectors
+            },
+        },
     )
 
 
 # ---------- FRAME ----------
-PageSpec = tuple[str, Callable[..., None], str, str, str, bool]
+class PageSpec(NamedTuple):
+    """One page: where it sits, what draws it, and which filters it answers to.
 
-PAGE_TABLE: Final[tuple[PageSpec, ...]] = (
-    ('Corpus', page_overview, 'Overview', ':material/dataset:', 'overview', True),
-    (
-        'Corpus',
-        page_detectors,
-        'Detector scores',
-        ':material/insights:',
-        'detector-scores',
-        True,
-    ),
-    (
-        'Corpus',
-        results.page_time_series,
-        'Over time',
-        ':material/timeline:',
-        'over-time',
-        True,
-    ),
-    ('Corpus', page_articles, 'Articles', ':material/table_rows:', 'articles', True),
-    (
-        'Findings',
-        results.page_results,
-        'Effect sizes',
-        ':material/compare_arrows:',
-        'effect-sizes',
-        False,
-    ),
-    (
+    Attributes:
+        section (str): Sidebar heading.
+        draw (Callable[..., None]): The page function.
+        title (str): Page name, in the sidebar and as the heading.
+        icon (str): Sidebar icon.
+        url (str): URL path.
+        intro (str): One or two sentences under the heading.
+        controls (tuple[str, ...]): Names from ``filters.CONTROLS``.
+        needs_corpus (bool): Whether the page takes the filtered corpus.
+
+    """
+
+    section: str
+    draw: Callable[..., None]
+    title: str
+    icon: str
+    url: str
+    intro: str
+    controls: tuple[str, ...] = ()
+    needs_corpus: bool = False
+
+
+CORPUS_CONTROLS: Final = ('outlets', 'period', 'min_words', 'drop_wire')
+
+PAGE_TABLE: Final = (
+    PageSpec(
         'Findings',
         divergence.page_divergence,
         'Divergence',
         ':material/trending_up:',
         'divergence',
-        False,
+        "How far each outlet has moved from its own 2019 writing, by the project's "
+        'trained classifier.',
+        ('outlets', 'fpr'),
     ),
-    (
+    PageSpec(
         'Findings',
+        results.page_limits,
+        'Detector limits',
+        ':material/visibility_off:',
+        'detector-limits',
+        'Which AI models the detectors can and cannot catch. A low flag rate can mean a '
+        'blind detector and not a human newsroom.',
+        ('outlets', 'detectors', 'fpr'),
+    ),
+    PageSpec(
+        'Findings',
+        results.page_results,
+        'Effect sizes',
+        ':material/compare_arrows:',
+        'effect-sizes',
+        'Do The Liberal and Gript score as more AI-like than RTÉ and the Irish '
+        "Examiner? Cliff's δ runs from −1 to +1, and 0 means the two groups score alike.",
+        ('outlets', 'period', 'detectors'),
+    ),
+    PageSpec(
+        'Articles',
+        page_overview,
+        'Overview',
+        ':material/dataset:',
+        'overview',
+        'What the study is built on: how many articles, from when, and how long.',
+        CORPUS_CONTROLS,
+        needs_corpus=True,
+    ),
+    PageSpec(
+        'Articles',
+        page_detectors,
+        'Detector scores',
+        ':material/insights:',
+        'detector-scores',
+        'The raw scores from each ready-made detector.',
+        CORPUS_CONTROLS,
+        needs_corpus=True,
+    ),
+    PageSpec(
+        'Articles',
+        results.page_time_series,
+        'Over time',
+        ':material/timeline:',
+        'over-time',
+        "How each outlet's typical detector score moves from 2019 to 2026.",
+        CORPUS_CONTROLS,
+        needs_corpus=True,
+    ),
+    PageSpec(
+        'Articles',
         page_comparison,
         'Raw comparison',
         ':material/balance:',
         'raw-comparison',
-        True,
+        'Typical scores for the two groups of outlets, side by side.',
+        ('outlets', 'period', 'detectors', 'min_words', 'drop_wire'),
+        needs_corpus=True,
     ),
-    (
+    PageSpec(
+        'Articles',
+        page_articles,
+        'Article table',
+        ':material/table_rows:',
+        'articles',
+        'Every article in the study, with its details and scores.',
+        ('outlets', 'period', 'detectors', 'min_words', 'drop_wire'),
+        needs_corpus=True,
+    ),
+    PageSpec(
         'Method',
         results.page_calibration,
         'Calibration',
         ':material/tune:',
         'calibration',
-        False,
+        'How the point at which an article is flagged was set, and how well it holds.',
+        ('outlets', 'detectors', 'fpr'),
     ),
-    (
-        'Method',
-        results.page_prevalence,
-        'Prevalence',
-        ':material/percent:',
-        'prevalence',
-        False,
-    ),
-    (
+    PageSpec(
         'Method',
         results.page_generation,
         'Generation ladder',
         ':material/science:',
         'generation',
-        False,
+        'The AI articles written for this project to test the detectors, from GPT-2 to '
+        'Claude Opus.',
+        ('outlets',),
     ),
-    (
+    PageSpec(
         'Method',
         results.page_classifier,
         'Classifier',
         ':material/model_training:',
         'classifier',
-        False,
+        'How well a simple model does after training on the AI articles written '
+        'for this project.',
     ),
 )
 
 
-def _bind(page: Callable[..., None], *, needs_corpus: bool) -> Callable[[], None]:
-    """Wrap a page function so ``st.navigation`` can call it with no arguments.
-
-    The filter state and the filtered corpus are read from session state, which is
-    per-session; module-level state would be shared across every viewer of a deployed
-    app.
+def _bind(spec: PageSpec) -> Callable[[], None]:
+    """Wrap a page so ``st.navigation`` can call it with no arguments.
 
     Args:
-        page (Callable[..., None]): The page function.
-        needs_corpus (bool): Whether the page takes the filtered corpus as its first
-            argument.
+        spec (PageSpec): The page.
 
     Returns:
-        Callable[[], None]: A zero-argument callable.
+        Callable[[], None]: A function that draws the page with its filters.
 
     """
 
     def run() -> None:
-        active = st.session_state['filters']
-        if needs_corpus:
-            page(st.session_state['corpus'], active)
+        st.title(spec.title)
+        st.markdown(spec.intro)
+        active = filters.render(spec.controls)
+        if spec.needs_corpus:
+            spec.draw(active.corpus(load()), active)
         else:
-            page(active)
+            spec.draw(active)
 
-    run.__name__ = page.__name__
     return run
 
 
-def _pages() -> tuple[dict[str, list[st.Page]], dict[str, bool]]:
-    """Build the navigation tree and the per-page filter-reach lookup.
-
-    Returns:
-        tuple[dict[str, list[st.Page]], dict[str, bool]]: Section label to pages, and
-        page title to whether that page recomputes from the corpus.
-
-    """
-    tree: dict[str, list[st.Page]] = {}
-    reach: dict[str, bool] = {}
-    for index, (section, function, title, icon, url, corpus) in enumerate(PAGE_TABLE):
-        tree.setdefault(section, []).append(
-            st.Page(
-                _bind(function, needs_corpus=corpus),
-                title=title,
-                icon=icon,
-                url_path=url,
-                default=index == 0,
-            )
-        )
-        reach[title] = corpus
-    return tree, reach
-
-
 def main() -> None:
-    """Run the dashboard: frame, sidebar and routing."""
+    """Run the dashboard: frame, navigation and the chosen page."""
     st.set_page_config(
-        page_title='Irish news AI-likelihood',
+        page_title='AI-generated content in Irish news',
         page_icon=':material/newspaper:',
-        layout='wide',
+        layout='centered',
+        initial_sidebar_state='auto',
     )
-    theming.apply_matplotlib()
-
-    st.title('AI-generated content in Irish news')
-    st.caption(
-        f'Evidence explorer · {CORPUS_ROWS:,} articles, {PER_CELL:,} per outlet per '
-        f'period · pre/post ChatGPT ({CHATGPT_RELEASE}) · RTÉ and the Irish Examiner '
-        '(legacy) against The Liberal and Gript (counter-consensus)'
-    )
-
-    tree, reach = _pages()
-    page = st.navigation(tree)
-
-    raw = load()
-    if raw.empty:
-        st.warning(
-            'No scored corpus on disk. Every panel will show what it would display '
-            'and the command that produces it. Run `python -m detect` to build '
-            '`data/corpus_scored.csv`.',
-            icon=':material/database_off:',
+    st.html(PHONE_STYLE)
+    pages = {
+        spec.url: st.Page(
+            _bind(spec), title=spec.title, icon=spec.icon, url_path=spec.url
         )
-    active = filters_module.render()
-    st.session_state['filters'] = active
-    st.session_state['corpus'] = active.corpus(raw)
-
-    st.sidebar.divider()
-    st.sidebar.warning(BANNER, icon=':material/warning:')
-
-    filters_module.caption(
-        active, reach='corpus' if reach.get(page.title, False) else 'pipeline'
+        for spec in PAGE_TABLE
+    }
+    home = st.Page(
+        lambda: summary.page_summary(pages),
+        title='Summary',
+        icon=':material/home:',
+        url_path='summary',
+        default=True,
     )
-    page.run()
+    tree = {'': [home]}
+    for spec in PAGE_TABLE:
+        tree.setdefault(spec.section, []).append(pages[spec.url])
+    st.navigation(tree, expanded=True).run()
 
 
 if __name__ == '__main__':

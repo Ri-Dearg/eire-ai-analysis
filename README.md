@@ -88,15 +88,16 @@ Each stage is its own package, running as a sequence of commands and any stage c
 
 **The sensitivity ladder.** 4,162 articles were generated from the corpus's own headlines by seven models, from GPT-2 through Mistral and Llama 2 up to GPT-4.1 and Claude Opus, then scored exactly like real articles for better interpretability.
 
-**Classification.** Two classifiers were trained on the generated set and cross-validated: TF-IDF, and a frozen DistilBERT encoder. Both beat the 0.85 F1 target set in the proposal. A DeBERTa-v3-base fine-tune was attempted and abandoned on an unresolved MPS optimiser fault; `classify/train.py` is still here.
+**Classification.** Two classifiers were trained on the generated set and cross-validated: TF-IDF, and a frozen DistilBERT encoder. Both beat the 0.85 F1 target set in the proposal. `python -m classify.corpus_prevalence` then flags the corpus year by year with TF-IDF, and `python -m calibrate.production` counts bylines, article length and output. Those two write the tables behind the Divergence page. `python -m calibrate.report_tables` rebuilds Table 5.1, Table 5.7, the RADAR AUC figures and the mixing simulation from the saved scores. `python -m classify.length_control` refits TF-IDF with article length balanced between the classes, to check the F1 isn't only picking up length. A DeBERTa-v3-base fine-tune was attempted and abandoned on an unresolved MPS optimiser fault; `classify/train.py` is still here.
 
 ## The Dashboard
 
-A ten-panel Streamlit app reading the scored corpus and the analysis outputs. No article text is loaded. It runs locally and is not deployed.
+A Streamlit app reading the scored corpus and the analysis outputs. It opens on a summary of the findings, and each page behind it holds one part of the evidence. No article text or author name is loaded. It runs locally with `python -m dashboard`, and `render.yaml` deploys it to Render from the tables in `sub_data/`.
 
-- **Corpus** — composition, length and wire share; score distributions; trends over time; a filterable article table.
-- **Findings** — effect sizes, a divergence page covering trajectory and drift controls, and a raw side-by-side comparison.
-- **Method** — calibration, prevalence bounds, the generation ladder and classifier performance.
+- **Summary** — the three findings in plain words, what they cannot show, and what the terms mean.
+- **Findings** — a divergence page covering trajectory and drift controls, what the detectors miss, and effect sizes.
+- **Articles** — composition, length and wire share; score distributions; trends over time; a raw side-by-side comparison; a filterable article table.
+- **Method** — calibration, the generation ladder and classifier performance.
 
 ## Technologies Used
 

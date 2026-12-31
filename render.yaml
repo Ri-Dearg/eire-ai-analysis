@@ -1,0 +1,43 @@
+# Render blueprint for the Streamlit dashboard.
+#
+# Deploy: push this file, then in Render choose New -> Blueprint and point it at the
+# repository. Nothing else needs configuring; $PORT is injected by Render and Streamlit
+# is told to bind it below.
+#
+# ---------------------------------------------------------------------------
+# WHAT THE DEPLOYED APP CAN AND CANNOT SEE
+#
+# `data/` is gitignored, so the deployed app reads the published tables in `sub_data/`
+# instead (see dashboard/sources.py). Those carry metadata, scores and derived results:
+# no article text and no author names. The app also reads columns by name, so the
+# `author_id` and `url_canonical` columns of corpus_scored.csv are never loaded.
+#
+# NEVER commit or deploy: corpus.csv, parsed_all.csv, human_parsed.csv,
+# score_inputs*.csv, dataset.db, calibration.db. They contain article bodies collected
+# under a research exception and must not leave the machine. data/corpus_scored.csv
+# carries real bylines, so publish only the copy in sub_data/.
+# ---------------------------------------------------------------------------
+
+services:
+  - type: web
+    name: eire-ai-dashboard
+    runtime: python
+    plan: free
+    region: frankfurt
+    buildCommand: pip install -r dashboard/requirements.txt
+    startCommand: >-
+      streamlit run dashboard/app.py
+      --server.port $PORT
+      --server.address 0.0.0.0
+      --server.headless true
+      --browser.gatherUsageStats false
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.4
+      - key: STREAMLIT_SERVER_MAX_UPLOAD_SIZE
+        value: '5'
+      # Keeps memory under the free plan's 512 MB when several people have it open.
+      - key: MALLOC_ARENA_MAX
+        value: '2'
+    healthCheckPath: /_stcore/health
+    autoDeploy: false
