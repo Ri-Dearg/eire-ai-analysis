@@ -24,8 +24,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # ---------- CONFIG ----------
-# Publication date embedded in a URL path: /YYYY/MMDD/.
-_URL_DATE_RE = re.compile(r'/(\d{4})/(\d{2})(\d{2})/')
+# Publication date embedded in a URL path: /YYYY/MMDD/ or /YYYY/MM/DD/.
+_URL_DATE_RE = re.compile(r'/(\d{4})/(\d{2})/?(\d{2})/')
 
 MONTHS_PER_QUARTER = 3
 # Days after a sitemap's first day when it can be considered complete.

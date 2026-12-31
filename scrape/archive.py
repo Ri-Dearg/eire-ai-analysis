@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from crawl.client import DELAY_RANGE, HTTP_OK, SiteUnavailableError
 from crawl.inventory import ARCHIVE_DIR, Inventory
-from crawl.wordpress import BATCH_SIZES, walk_posts
+from crawl.wordpress import POSTS_PER_REQUEST, walk_posts
 from scrape.gript_rest import _REST_FIELDS, _is_premium
 from scrape.scrape import DB_PATH, _canonic_url, _outlet_id
 
@@ -101,19 +101,6 @@ def _connect(path: Path = ARCHIVE_DB) -> sqlite3.Connection:
     conn = sqlite3.connect(path, timeout=BUSY_TIMEOUT)
     conn.execute('PRAGMA foreign_keys = ON')
     return conn
-
-
-def read_html(raw: str | bytes) -> str:
-    """Read raw_page.raw_html, which is compressed in the archive only.
-
-    Args:
-        raw (str | bytes): Stored value.
-
-    Returns:
-        str: Page HTML or WordPress JSON.
-
-    """
-    return zlib.decompress(raw).decode() if isinstance(raw, bytes) else raw
 
 
 def _store(conn: sqlite3.Connection, oid: int, canonical: str, page: Page) -> None:
@@ -464,7 +451,7 @@ def status(outlets: list[Outlet]) -> None:
             ).fetchall()
             waiting = len(_waiting(conn, outlet))
             requests_left = (
-                waiting / BATCH_SIZES[0] if outlet.method == 'wp-rest' else waiting
+                waiting / POSTS_PER_REQUEST if outlet.method == 'wp-rest' else waiting
             )
             days = requests_left * seconds_each / SECONDS_PER_DAY
             print(

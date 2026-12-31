@@ -41,6 +41,9 @@ _THE_JOURNAL_ARTICLE_RE = re.compile(
 _BREAKINGNEWS_ARTICLE_RE = re.compile(
     r'^https?://(?:www\.)?breakingnews\.ie/(?:[^/]+/)+[^/]+-\d+\.html$'
 )
+_THE_BURKEAN_ARTICLE_RE = re.compile(
+    r'^https?://(?:www\.)?theburkean\.ie/articles/\d{4}/\d{2}/\d{2}/[^/]+/?$'
+)
 _THE_DITCH_ARTICLE_RE = re.compile(r'^https?://(?:www\.)?ontheditch\.com/[^/]+/?$')
 
 # The first restriction code after this marker belongs to the article itself. Later ones
@@ -172,9 +175,6 @@ OUTLETS: dict[str, Outlet] = {
         # ----- WordPress -----
         Outlet(slug='gript', base_url='https://gript.ie', method='wp-rest'),
         Outlet(slug='the_liberal', base_url='https://theliberal.ie', method='wp-rest'),
-        Outlet(
-            slug='the_burkean', base_url='https://www.theburkean.ie', method='wp-rest'
-        ),
         Outlet(slug='village', base_url='https://villagemagazine.ie', method='wp-rest'),
         # ----- Page by page -----
         Outlet(
@@ -231,6 +231,16 @@ OUTLETS: dict[str, Outlet] = {
             article_re=_BREAKINGNEWS_ARTICLE_RE,
             date_source='sitemap',
             section=_first_segment,
+        ),
+        # A WordPress site too, but its API gives this crawler only 504 errors.
+        Outlet(
+            slug='the_burkean',
+            base_url='https://www.theburkean.ie',
+            method='sitemap',
+            sitemap='/sitemap.xml',
+            sub_sitemap_re=re.compile(r'/sitemap-\d+\.xml$'),
+            article_re=_THE_BURKEAN_ARTICLE_RE,
+            date_source='url',
         ),
         Outlet(
             slug='the_ditch',

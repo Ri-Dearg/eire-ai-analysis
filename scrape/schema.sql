@@ -49,6 +49,6 @@ INSERT OR IGNORE INTO outlet (id, name, category, base_url, scrape_method) VALUE
   (5, 'irish_times',    'unclassified',      'https://www.irishtimes.com',   'sitemap'),
   (6, 'the_journal',    'unclassified',      'https://www.thejournal.ie',    'pages'),
   (7, 'breakingnews',   'unclassified',      'https://www.breakingnews.ie',  'sitemap'),
-  (8, 'the_burkean',    'unclassified',      'https://www.theburkean.ie',    'wp-rest'),
+  (8, 'the_burkean',    'unclassified',      'https://www.theburkean.ie',    'sitemap'),
   (9, 'village',        'unclassified',      'https://villagemagazine.ie',   'wp-rest'),
   (10, 'the_ditch',     'unclassified',      'https://www.ontheditch.com',   'sitemap');
