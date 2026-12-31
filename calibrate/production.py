@@ -48,16 +48,15 @@ REPORT = DATA / 'detection' / 'production_evidence.csv'
 # ---------- SETTINGS ----------
 OUTLETS = ('rte', 'irish_examiner', 'the_liberal', 'gript')
 TOP_N = 3
-# The crawl stops at the start of June 2026, so that year is 160 days long.
-LAST_YEAR = 2026
+# The corpus snapshot date is 2026-06-09, so 2026 is a partial year.
 DAYS_IN_YEAR = 365
 DAYS_IN_2026 = 160
-# A byline holding one of these words credits a desk, such as "RTÉ News", and not a
-# person. A workload for a desk would describe a newsroom, so it is left blank.
+# A workload figure is only interpretable when the byline names a person. Three of the
+# four outlets credit their highest-volume output to a desk -- 'RTE News' (6,269
+# articles), 'Gript News', 'Digital Desk staff' -- for which words-per-day is a
+# statement about an organisation and means nothing. Detected, not assumed.
 DESK_MARKERS = ('news', 'desk', 'staff', 'team', 'correspondent', 'reporters')
 UNATTRIBUTED = '(unattributed)'
-# A year with more missing bylines than this is a gap in the parsing, not a finding.
-PARSE_GAP_SHARE = 0.5
 
 
 def inventory_volume(outlet: str) -> pd.Series:
@@ -156,13 +155,16 @@ def implied_workload(profile: pd.DataFrame, volume: pd.Series) -> pd.DataFrame:
     output = profile.copy()
     output['published'] = output['year'].map(volume).astype('Float64')
     output['days'] = output['year'].map(
-        lambda year: DAYS_IN_2026 if year == LAST_YEAR else DAYS_IN_YEAR
+        lambda year: DAYS_IN_2026 if year == 2026 else DAYS_IN_YEAR  # noqa: PLR2004
     )
     output['implied_articles'] = output['top1_share'] * output['published']
     output['implied_words_per_day'] = (
         output['implied_articles'] * output['median_words'] / output['days']
     )
-    # A desk is not one person, so neither figure means anything for it.
+    # Blank the figure where the busiest byline is a desk credit. RTE's is 'RTE News'
+    # (6,269 articles), Gript's is 'Gript News', and the Examiner's is 'Digital Desk
+    # staff' or unattributed -- for those, words-per-day describes an organisation and
+    # says nothing about any person's output.
     output.loc[output['top1_is_desk'], 'implied_words_per_day'] = pd.NA
     output.loc[output['top1_is_desk'], 'implied_articles'] = pd.NA
     return output
@@ -206,11 +208,11 @@ def main() -> int:
         logger.info('%s:%s', outlet, note)
         for row in rows.itertuples():
             flag = ''
-            if row.unattributed_share > PARSE_GAP_SHARE:
+            if row.unattributed_share > 0.5:  # noqa: PLR2004
                 flag = f'  <-- {row.unattributed_share:.0%} UNATTRIBUTED, parse gap'
             logger.info(
-                '  %d  bylines=%4d (named %4d)  top1=%4.0f%%  top2=%4.0f%%  '
-                'med_words=%4.0f  published=%6s  words/day=%6s%s',
+                '  %d  bylines=%4d (named %4d)  top1=%4.0f%%  top2=%4.0f%%'
+                '  med_words=%4.0f  published=%6s  words/day=%6s%s',
                 row.year,
                 row.n_bylines,
                 row.n_named_bylines,

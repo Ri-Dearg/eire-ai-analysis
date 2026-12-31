@@ -81,14 +81,14 @@ SEED = 37
 AI_LABEL = 1
 PROMPTS_PER_CELL = 75
 MODELS = os.environ.get('CORPUS_PREV_MODEL', 'tfidf').split(',')
-# The yearly path sets its threshold on the first year alone. Every year up to the
-# last AI-free one then measures how far an outlet drifts by itself.
+# Trajectory settings: anchor on one year so the AI-free window yields three scored
+# points rather than two, and refuse to score a cell too thin to carry a 1% quantile.
 ANCHOR_YEAR = 2019
 LAST_AI_FREE_YEAR = 2022
 MIN_CELL = 300
 MIN_TREND_POINTS = 3
-# Splitting a year by length leaves fewer rows, so the floor is lower and the rates
-# are rougher.
+# Band x year cells are far smaller than year cells. 40 is low enough to keep the
+# populated bands and high enough that a rate is not one or two articles.
 MIN_BAND_CELL = 40
 CORPUS_COLUMNS = ('article_id', 'outlet', 'period', 'year', 'word_count', 'body_text')
 
@@ -225,7 +225,7 @@ def drift_placebo(corpus: pd.DataFrame, proba: np.ndarray, kind: str) -> list[di
     """
     scored = corpus.assign(p_ai=proba)
     pre = scored[scored['period'] == 'pre']
-    records = []
+    records: list[dict] = []
     for target in FALSE_POSITIVE_TARGETS:
         for outlet in OUTLETS:
             cell = pre[pre['outlet'] == outlet]
@@ -274,7 +274,7 @@ def trajectory_by_band(corpus: pd.DataFrame, proba: np.ndarray, kind: str) -> li
     """
     scored = corpus.assign(p_ai=proba)
     scored['band'] = scored['word_count'].astype(int).map(_band_label)
-    records = []
+    records: list[dict] = []
     for target in FALSE_POSITIVE_TARGETS:
         for outlet in OUTLETS:
             cell = scored[scored['outlet'] == outlet]
@@ -343,7 +343,7 @@ def drift_trajectory(corpus: pd.DataFrame, proba: np.ndarray, kind: str) -> list
 
     """
     scored = corpus.assign(p_ai=proba)
-    records = []
+    records: list[dict] = []
     for target in FALSE_POSITIVE_TARGETS:
         for outlet in OUTLETS:
             cell = scored[scored['outlet'] == outlet]
@@ -359,7 +359,7 @@ def drift_trajectory(corpus: pd.DataFrame, proba: np.ndarray, kind: str) -> list
                 continue
             threshold = float(np.quantile(base['p_ai'], 1.0 - target, method='higher'))
 
-            rates = {}
+            rates: dict[int, float] = {}
             for year, rows in cell.groupby('year', sort=True):
                 if len(rows) < MIN_CELL:
                     continue
@@ -377,7 +377,9 @@ def drift_trajectory(corpus: pd.DataFrame, proba: np.ndarray, kind: str) -> list
                     }
                 )
 
-            # Least squares over the AI-free years only, then carried on to 2026.
+            # Fit the AI-free years only. ChatGPT is public from 30 Nov 2022, so 2022
+            # is the last year no ChatGPT text can appear -- though note that GPT-3
+            # API access predates it by two years, so this is pre-ChatGPT, not pre-LLM.
             free = [y for y in rates if ANCHOR_YEAR <= y <= LAST_AI_FREE_YEAR]
             if len(free) >= MIN_TREND_POINTS:
                 slope, intercept = np.polyfit(
@@ -434,7 +436,7 @@ def assemble(
     """
     scored = corpus.assign(p_ai=corpus_proba)
     ladder = generated.assign(p_ai=generated_proba)
-    records = []
+    records: list[dict] = []
 
     for target in FALSE_POSITIVE_TARGETS:
         for outlet in OUTLETS:
@@ -444,8 +446,8 @@ def assemble(
             if pre.empty or post.empty:
                 continue
 
-            # 'higher' takes a real score, so the rate cannot pass the target by
-            # interpolation.
+            # Threshold on this outlet's own AI-free text, so every outlet sits at
+            # the same false-positive rate and a between-outlet reading is fair.
             threshold = float(np.quantile(pre['p_ai'], 1.0 - target, method='higher'))
             records.append(
                 {
@@ -472,9 +474,9 @@ def assemble(
                 }
             )
 
-            # Recall on the generated articles, at this outlet's threshold.
+            # True-positive rate on this outlet's generated articles, same threshold.
             rung = ladder[ladder['outlet'] == outlet]
-            tprs = {}
+            tprs: dict[str, float] = {}
             for generator, group in rung.groupby('model', sort=True):
                 tprs[generator] = float((group['p_ai'] >= threshold).mean())
                 records.append(
@@ -511,7 +513,8 @@ def assemble(
                         'value': rate,
                     }
                 )
-                # One bound per generator, because the real mix is unknown.
+                # One bound per assumed generator: the bound depends entirely on
+                # which kind of AI is assumed, and pretending otherwise hides it.
                 for generator, tpr in tprs.items():
                     records.append(
                         {
@@ -545,7 +548,7 @@ def main() -> int:
         logger.exception('missing input')
         return 1
 
-    records = []
+    records: list[dict] = []
     for raw in MODELS:
         kind = raw.strip()
         if kind not in {'tfidf', 'frozen'}:

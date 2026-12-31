@@ -50,15 +50,18 @@ from calibrate.calibrate import LENGTH_BANDS
 
 logger = logging.getLogger(__name__)
 
+# ---------- FILE SYSTEM ----------
 ROOT = Path(__file__).resolve().parent.parent
 SPLIT_DIR = ROOT / 'data' / 'classify'
 REPORT = SPLIT_DIR / 'length_control_report.csv'
 
+# ---------- SETTINGS ----------
 SEED = 37
 FOLDS = 5
 AI_LABEL = 1
 HUMAN_LABEL = 0
-# The text-free rule calls anything this long or longer AI.
+# The threshold the text-free rule uses. Chosen as the band boundary below which the
+# human class dominates, not tuned.
 LENGTH_ONLY_CUTOFF = 150
 
 
@@ -239,8 +242,6 @@ def main() -> int:
     matched = length_matched(pooled)
     records.append({'condition': 'length_matched', **cross_validated_f1(matched)})
 
-    # Matching also shrinks the training set, so compare it with a random cut of the
-    # same size.
     logger.info('condition 3/3: random subsample to the same n (the control)')
     rng = np.random.default_rng(SEED)
     subsample = pooled.iloc[rng.permutation(len(pooled))[: len(matched)]].reset_index(
