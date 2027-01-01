@@ -32,7 +32,7 @@ _EXAMINER_ARTICLE_RE = re.compile(
 # Old Irish Times URLs end in an ID (-1.2994162), newer ones carry the date.
 _IRISH_TIMES_ARTICLE_RE = re.compile(
     r'^https?://(?:www\.)?irishtimes\.com/'
-    r'(?!competitions/|crosswords-puzzles/|podcasts?/|video/)'
+    r'(?!competitions/|crosswords-puzzles/|partials/|podcasts?/|video/)'
     r'(?:[^/]+/)+(?:\d{4}/\d{2}/\d{2}/[^/]+/?|[^/]+-1\.\d+)$'
 )
 # Slugs ending in 'newsletter' or 'sign-up' are The Journal's newsletter forms.
@@ -69,9 +69,9 @@ class Outlet:
         sub_sitemap_re (re.Pattern[str] | None): Sub-sitemaps to follow. Named groups
             year plus quarter, or month and day, give the publication period.
         article_re (re.Pattern[str] | None): A URL must match this to be an article.
-        date_source (str): 'url' (exact day in the URL, or the sitemap's period if it has
-            none), 'sitemap' (the period in the sub-sitemap's name) or 'lastmod' (last
-            update, if nothing else is given).
+        date_source (str): 'url' (exact day in the URL, or the sitemap's day if that is
+            earlier or the only one), 'sitemap' (the period in the sub-sitemap's name) or
+            'lastmod' (last update, if nothing else is given).
         section (Callable[[str], str] | None): Reads the section from a URL.
         subscriber_only (Callable[[str], bool] | None): True if a page's HTML says the
             article is for subscribers only. Its content is then not kept.

@@ -260,7 +260,9 @@ def sitemap_articles(
             continue
         in_url = _date_from_url(url) if outlet.date_source == 'url' else None
         if in_url:
-            published, precision = in_url, 'day'
+            # A sitemap may list a later update, and a link may carry a later reissue.
+            published = min(in_url, period.start) if period else in_url
+            precision = 'day'
         elif outlet.date_source == 'lastmod':
             published, precision = date_from_lastmod(entry['lastmod']), 'updated'
         else:
