@@ -74,9 +74,9 @@ Each stage is its own package, running as a sequence of commands and any stage c
 
 | Stage | Command | Purpose |
 | --- | --- | --- |
-| Crawl | `python -m crawl` | Walks sitemaps for article URLs |
+| Crawl | `python -m crawl` | Lists every article URL since 2019 at ten outlets, from sitemaps, public APIs and list pages |
 | Sample | `python -m sample` | Draws a month-stratified sample per outlet |
-| Scrape | `python -m scrape` | Fetches and stores raw HTML in SQLite, canonicalising URLs and deduplicating |
+| Scrape | `python -m scrape` | Fetches and stores raw HTML in SQLite, canonicalising URLs and deduplicating. `--all` fetches every listed article instead of the sample |
 | Postprocess | `python -m postprocess` | Extracts bodies, strips template tails, applies the drop rules, builds the corpus |
 | Detect | `python -m detect` | Scores the corpus with four detectors |
 | Calibrate | `python -m calibrate` | Sets a threshold per outlet, then measures the differences between them |
@@ -89,6 +89,18 @@ Each stage is its own package, running as a sequence of commands and any stage c
 **The sensitivity ladder.** 4,162 articles were generated from the corpus's own headlines by seven models, from GPT-2 through Mistral and Llama 2 up to GPT-4.1 and Claude Opus, then scored exactly like real articles for better interpretability.
 
 **Classification.** Two classifiers were trained on the generated set and cross-validated: TF-IDF, and a frozen DistilBERT encoder. Both beat the 0.85 F1 target set in the proposal. A DeBERTa-v3-base fine-tune was attempted and abandoned on an unresolved MPS optimiser fault; `classify/train.py` is still here.
+
+**Collecting everything.** The corpus above is a sample from four outlets. The crawl now lists every article since 1 January 2019, and adds the Irish Times, The Journal, BreakingNews.ie, The Burkean, Village and The Ditch. It keeps its files in `data/archive/`, so the corpus stays as it is.
+
+```
+python -m crawl --check     # try every live site in about a minute, saving nothing
+python -m crawl             # list every article: data/archive/<outlet>_inventory.csv
+python -m scrape --all      # fetch them all: data/archive/archive.db
+python -m scrape --status   # progress and time left
+python -m postprocess --all # extract the text, with authors as codes: data/archive/parsed_all.csv
+```
+
+Each stage resumes where it stopped. The crawl and scrape obey robots.txt, wait 4 to 6 seconds between requests to a site, and leave a site alone when it refuses. Pages are fetched in a fixed random order, so a part-finished run is still a random sample. Subscriber-only articles are not kept. The Burkean's site fails for the crawler, so its articles come from the earliest copies saved by the [Internet Archive](https://web.archive.org), and `source_feed` records when each was saved. Some sites only give an article's month or quarter in advance, and the inventory's `precision` column says so. BreakingNews.ie's sitemap runs from July 2020 to 1 September 2026, so its later articles are not listed yet. Curation is not run on the full set yet, because it depends on how articles are selected.
 
 ## The Dashboard
 

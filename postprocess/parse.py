@@ -21,14 +21,19 @@ import json
 import logging
 import os
 import re
+import secrets
+import shutil
 import sqlite3
 import sys
 import time
+import zlib
 
 # Multiprocessing structure suggested and designed by AI for faster parsing.
 from multiprocessing import Pool
 from pathlib import Path
 from typing import Any
+
+from bs4 import BeautifulSoup
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +41,9 @@ logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parent.parent
 DB = ROOT / 'data' / 'dataset.db'
 OUT_DIR = ROOT / 'data'
-OUT_CSV = OUT_DIR / 'parsed_all.csv'
+# Every listed article, from python -m scrape --all.
+ARCHIVE_DIR = OUT_DIR / 'archive'
+ARCHIVE_DB = ARCHIVE_DIR / 'archive.db'
 
 # ---------- RUNNER VARIABLES ----------
 HTTP_OK = 200
@@ -112,6 +119,16 @@ LIB_ENTRY_RE = re.compile(
     r'<div[^>]*class=["\'][^"\']*entry-content[^"\']*["\'][^>]*>(.*)', DOTALL_I
 )
 LIB_IMGSRC_RE = re.compile(r'^Image source:\s*\S+\s*', re.IGNORECASE)
+
+# The Journal's sign-in box comes before the article.
+JOURNAL_SIGN_IN_RE = re.compile(
+    r'^Sign in\. It.{1,3}s quick.{0,400}?Privacy Policy\s*\.?\s*', DOTALL_I
+)
+
+# The Burkean names the author only in a box under the article.
+AUTHOR_BOX_RE = re.compile(
+    r'class="author-profile-title"[^>]*>\s*(?:\w+\s+by\s+)?(.*?)</h3>', DOTALL_I
+)
 
 MONTHS_RE = '|'.join(MONTHS)
 
@@ -244,7 +261,7 @@ def p_text(segment: str) -> str:
 
 
 # TODO(Rory): Simplify this
-def period_of(date_iso: str) -> str:  # noqa: PLR0911
+def period_of(date_iso: str, today: str = TODAY) -> str:  # noqa: PLR0911
     """Map an ISO date to a corpus period label.
 
     Returns one of out_lo (<2019), pre (2019 .. pre-release),
@@ -253,6 +270,7 @@ def period_of(date_iso: str) -> str:  # noqa: PLR0911
 
     Args:
         date_iso (str): ISO format datetime.
+        today (str, optional): Snapshot date. Defaults to TODAY.
 
     Returns:
         str: pre or post ChatGPT period.
@@ -268,7 +286,7 @@ def period_of(date_iso: str) -> str:  # noqa: PLR0911
         return 'straddle'
     if date_iso <= '2024-12-31':
         return 'mid'
-    if date_iso <= TODAY:
+    if date_iso <= today:
         return 'post'
     return 'out_hi'
 
@@ -529,6 +547,32 @@ def feat_examiner(html: str, url: str) -> dict:
     )
 
 
+def feat_examiner_byline(html: str, url: str) -> dict:
+    """Extract Examiner fields, reading the byline when the page data has no author.
+
+    Only for the full crawl, so that the capstone's corpus parses as it did before.
+
+    Args:
+        html (str): Article html.
+        url (str): url for the article.
+
+    Returns:
+        dict: Dict of values for the DB row.
+
+    """
+    features = feat_examiner(html, url)
+    if not features['author']:
+        soup = BeautifulSoup(html, 'lxml')
+        # A columnist's badge also holds a biography, so only its name is read.
+        byline = (
+            soup.select_one('.authorbadge .name a')
+            or soup.select_one('.byline:not(.date-byline, .authorbadge)')
+            or soup.select_one('.columnist-banner-text-author h5')
+        )
+        features['author'] = byline.get_text(' ', strip=True) if byline else ''
+    return features
+
+
 def feat_gript(html: str, url: str) -> dict:  # noqa: ARG001
     """Extract Gript fields from the stored WordPress REST JSON.
 
@@ -682,26 +726,162 @@ def feat_rte(html: str, url: str) -> dict:
     )
 
 
+def _page_author(html: str) -> str:
+    """Find the author where the page data has no NewsArticle that names one.
+
+    Args:
+        html (str): Article html.
+
+    Returns:
+        str: Author's name, or ''.
+
+    """
+    if name := unescape(meta_content(html, 'author')):
+        return name
+    # The Ditch calls its articles Article, not NewsArticle.
+    for node in jsonld_nodes(html):
+        if node.get('@type') == 'Article' and node.get('author'):
+            return unescape(author_name(node['author']))
+    box = AUTHOR_BOX_RE.search(html)
+    return _detag(box[1]) if box else ''
+
+
+def feat_page(html: str, url: str) -> dict:
+    """Extract fields from the page outlets added after the capstone.
+
+    Args:
+        html (str): Article html.
+        url (str): url for the article.
+
+    Returns:
+        dict: Dict of values for the DB row.
+
+    """
+    author, date_iso, date_src = _ld_author_date(html)
+    folders = url.split('/')[3:-1]
+    body_raw = best_article_body(strip_style_scripts(html))
+    is_wire, wire_match = _wire(body_raw)
+
+    return _features(
+        author=author or _page_author(html),
+        date_iso=date_iso,
+        date_src=date_src,
+        section=folders[0] if folders else 'news',
+        body_raw=body_raw,
+        body_text=JOURNAL_SIGN_IN_RE.sub('', body_raw),
+        is_wire=is_wire,
+        wire_match=wire_match,
+    )
+
+
+def feat_wordpress(html: str, url: str) -> dict:
+    """Extract fields from the WordPress API's JSON, for outlets other than Gript.
+
+    Args:
+        html (str): One post as JSON.
+        url (str): URL of article.
+
+    Returns:
+        dict: Features for article rows.
+
+    """
+    features = feat_gript(html, url)
+    # Without the Yoast plugin the API gives an author number, but no name.
+    if not features['author']:
+        features['author'] = f'author-{json.loads(html).get("author", "")}'
+    features['is_wire'], features['wire_match'] = _wire(features['body_raw'])
+    return features
+
+
+def feat_liberal_api(html: str, url: str) -> dict:
+    """Extract Liberal fields from the WordPress API, cleaned like its pages.
+
+    Args:
+        html (str): One post as JSON.
+        url (str): URL of article.
+
+    Returns:
+        dict: Features for article rows.
+
+    """
+    features = feat_wordpress(html, url)
+    features['body_text'] = _strip_liberal(json.loads(html)['content']['rendered'])
+    return features
+
+
 EXTRACT = {
     'gript': feat_gript,
     'rte': feat_rte,
     'irish_examiner': feat_examiner,
     'the_liberal': feat_liberal,
+    'irish_times': feat_page,
+    'the_journal': feat_page,
+    'breakingnews': feat_page,
+    'the_burkean': feat_page,
+    'the_ditch': feat_page,
+}
+# Outlets stored as WordPress API JSON rather than as pages.
+# Pages in archive.db, from the full crawl.
+EXTRACT_ARCHIVE = {**EXTRACT, 'irish_examiner': feat_examiner_byline}
+
+EXTRACT_API = {
+    'gript': feat_gript,
+    'the_liberal': feat_liberal_api,
+    'village': feat_wordpress,
 }
 
 
+# ---------- AUTHOR CODES ----------
+def read_author_key(folder: Path) -> bytes:
+    """Read the secret used to make author codes, creating it the first time.
+
+    Without it, anyone could find a code's author by trying names. It stays in data/,
+    which is gitignored.
+
+    Args:
+        folder (Path): Folder holding the key.
+
+    Returns:
+        bytes: The key.
+
+    """
+    path = folder / 'author_key'
+    if not path.exists():
+        path.write_bytes(secrets.token_bytes(32))
+    return path.read_bytes()
+
+
+def author_code(name: str, key: bytes) -> str:
+    """Replace an author's name with a code. The same name always gets the same one.
+
+    Args:
+        name (str): Author's name.
+        key (bytes): Secret from read_author_key.
+
+    Returns:
+        str: Ten-character code, or '' if there is no name.
+
+    """
+    plain = ' '.join(name.split()).casefold()
+    if not plain:
+        return ''
+    return hashlib.blake2s(plain.encode(), key=key, digest_size=5).hexdigest()
+
+
 # ---------- DATABASE RECORDING ----------
-def _row_record(row: tuple) -> dict:
-    """Build one record from a (id, outlet, url, curl, status, raw) row.
+def _row_record(row: tuple, today: str = TODAY, author_key: bytes = b'') -> dict:
+    """Build one record from a (id, outlet, url, curl, feed, status, raw) row.
 
     Args:
         row (tuple): Features of one row.
+        today (str, optional): Snapshot date. Defaults to TODAY.
+        author_key (bytes, optional): Writes a code in place of each author's name.
 
     Returns:
         dict: Complete record to output.
 
     """
-    aid, outlet, aurl, curl, status, raw = row
+    aid, outlet, aurl, curl, feed, status, raw = row
     record: dict[str, str | int] = dict.fromkeys(COLS, '')
     record.update(
         article_id=aid, outlet=outlet, url=aurl, url_canonical=curl, http_status=status
@@ -713,7 +893,12 @@ def _row_record(row: tuple) -> dict:
         record['parse_error'] = f'http_{status}'
         return record
     try:
-        features = EXTRACT[outlet](raw, curl or aurl)
+        # Pages from scrape --all are compressed.
+        full_crawl = isinstance(raw, bytes)
+        html = zlib.decompress(raw).decode() if full_crawl else raw
+        pages = EXTRACT_ARCHIVE if full_crawl else EXTRACT
+        extract = (EXTRACT_API if feed == 'wp-rest' else pages)[outlet]
+        features = extract(html, curl or aurl)
     except Exception as exc:  # noqa: BLE001
         record['parse_error'] = type(exc).__name__
         return record
@@ -723,8 +908,12 @@ def _row_record(row: tuple) -> dict:
     record.update(
         published_date=features['date_iso'],
         date_src=features['date_src'],
-        period=period_of(features['date_iso']),
-        author=features['author'],
+        period=period_of(features['date_iso'], today),
+        author=(
+            author_code(features['author'], author_key)
+            if author_key
+            else features['author']
+        ),
         section=features['section'],
         is_wire=features['is_wire'],
         wire_match=features['wire_match'],
@@ -739,17 +928,27 @@ def _row_record(row: tuple) -> dict:
     return record
 
 
-def worker(worker_id: int) -> int:
+def worker(
+    worker_id: int,
+    db: Path = DB,
+    out_dir: Path = OUT_DIR,
+    today: str = TODAY,
+    author_key: bytes = b'',
+) -> int:
     """Parse the id-stripe id %% N_WORKERS == worker_id into part_<worker_id>.csv.
 
     Args:
         worker_id (int): ID number of running worker.
+        db (Path, optional): Database to read. Defaults to DB.
+        out_dir (Path, optional): Folder for the part files. Defaults to OUT_DIR.
+        today (str, optional): Snapshot date. Defaults to TODAY.
+        author_key (bytes, optional): Writes a code in place of each author's name.
 
     Returns:
         int: Remaining parts.
 
     """
-    connection = sqlite3.connect(f'file:{DB}?mode=ro', uri=True, timeout=60)
+    connection = sqlite3.connect(f'file:{db}?mode=ro', uri=True, timeout=60)
     cursor = connection.cursor()
     ids = [
         row[0]
@@ -758,7 +957,7 @@ def worker(worker_id: int) -> int:
         )
     ]
 
-    path = OUT_DIR / f'part_{worker_id}.csv'
+    path = out_dir / f'part_{worker_id}.csv'
     last_done = 0
     if path.exists():
         with path.open(encoding='utf-8') as part:
@@ -784,13 +983,14 @@ def worker(worker_id: int) -> int:
             chunk = ids[i : i + BATCH]
             placeholders = ','.join('?' * len(chunk))
             query = (
-                'SELECT a.id, o.name, a.url, a.url_canonical, r.http_status, '  # noqa: S608
-                'r.raw_html FROM article a JOIN outlet o ON o.id=a.outlet_id '
+                'SELECT a.id, o.name, a.url, a.url_canonical, a.source_feed, '  # noqa: S608
+                'r.http_status, r.raw_html FROM article a '
+                'JOIN outlet o ON o.id=a.outlet_id '
                 'LEFT JOIN raw_page r ON r.article_id=a.id '
                 f'WHERE a.id IN ({placeholders})'
             )
             for db_row in cursor.execute(query, chunk):
-                write.writerow(_row_record(db_row))
+                write.writerow(_row_record(db_row, today, author_key))
                 num += 1
             fh.flush()
 
@@ -806,15 +1006,34 @@ def worker(worker_id: int) -> int:
     return remaining
 
 
-def merge_parts() -> None:
-    """Concatenate the part files into OUT_CSV."""
-    with OUT_CSV.open('w', encoding='utf-8') as output:
+def merge_parts(out_dir: Path = OUT_DIR) -> Path:
+    """Concatenate the part files into parsed_all.csv.
+
+    Args:
+        out_dir (Path, optional): Folder holding the parts. Defaults to OUT_DIR.
+
+    Returns:
+        Path: The merged file.
+
+    """
+    merged = out_dir / 'parsed_all.csv'
+    with merged.open('w', encoding='utf-8') as output:
         for worker_id in range(N_WORKERS):
-            output.write((OUT_DIR / f'part_{worker_id}.csv').read_text(encoding='utf-8'))
+            with (out_dir / f'part_{worker_id}.csv').open(encoding='utf-8') as part:
+                shutil.copyfileobj(part, output)
+    return merged
 
 
-def main() -> int:
-    """Run the parse pass across all workers and merge to OUT_CSV.
+def main(
+    db: Path = DB, out_dir: Path = OUT_DIR, today: str = TODAY, author_key: bytes = b''
+) -> int:
+    """Run the parse pass across all workers and merge to parsed_all.csv.
+
+    Args:
+        db (Path, optional): Database to read. Defaults to DB.
+        out_dir (Path, optional): Folder to write into. Defaults to OUT_DIR.
+        today (str, optional): Snapshot date. Defaults to TODAY.
+        author_key (bytes, optional): Writes a code in place of each author's name.
 
     Returns:
         int: Complete or complete run.
@@ -823,7 +1042,13 @@ def main() -> int:
     current_time = time.time()
 
     with Pool(N_WORKERS) as pool:
-        remaining = pool.map(worker, range(N_WORKERS))
+        remaining = pool.starmap(
+            worker,
+            [
+                (worker_id, db, out_dir, today, author_key)
+                for worker_id in range(N_WORKERS)
+            ],
+        )
     total_remaining = sum(remaining)
 
     if total_remaining:
@@ -834,8 +1059,8 @@ def main() -> int:
         )
         return 1
 
-    merge_parts()
-    logger.info('PARSE DONE -> %s in %s}s', OUT_CSV, time.time() - current_time)
+    merged = merge_parts(out_dir)
+    logger.info('PARSE DONE -> %s in %s}s', merged, time.time() - current_time)
     return 0
 
 
