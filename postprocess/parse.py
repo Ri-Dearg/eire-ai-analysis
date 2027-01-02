@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import sys
@@ -31,6 +32,8 @@ import zlib
 from multiprocessing import Pool
 from pathlib import Path
 from typing import Any
+
+from bs4 import BeautifulSoup
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +123,11 @@ LIB_IMGSRC_RE = re.compile(r'^Image source:\s*\S+\s*', re.IGNORECASE)
 # The Journal's sign-in box comes before the article.
 JOURNAL_SIGN_IN_RE = re.compile(
     r'^Sign in\. It.{1,3}s quick.{0,400}?Privacy Policy\s*\.?\s*', DOTALL_I
+)
+
+# The Burkean names the author only in a box under the article.
+AUTHOR_BOX_RE = re.compile(
+    r'class="author-profile-title"[^>]*>\s*(?:\w+\s+by\s+)?(.*?)</h3>', DOTALL_I
 )
 
 MONTHS_RE = '|'.join(MONTHS)
@@ -539,6 +547,32 @@ def feat_examiner(html: str, url: str) -> dict:
     )
 
 
+def feat_examiner_byline(html: str, url: str) -> dict:
+    """Extract Examiner fields, reading the byline when the page data has no author.
+
+    Only for the full crawl, so that the capstone's corpus parses as it did before.
+
+    Args:
+        html (str): Article html.
+        url (str): url for the article.
+
+    Returns:
+        dict: Dict of values for the DB row.
+
+    """
+    features = feat_examiner(html, url)
+    if not features['author']:
+        soup = BeautifulSoup(html, 'lxml')
+        # A columnist's badge also holds a biography, so only its name is read.
+        byline = (
+            soup.select_one('.authorbadge .name a')
+            or soup.select_one('.byline:not(.date-byline, .authorbadge)')
+            or soup.select_one('.columnist-banner-text-author h5')
+        )
+        features['author'] = byline.get_text(' ', strip=True) if byline else ''
+    return features
+
+
 def feat_gript(html: str, url: str) -> dict:  # noqa: ARG001
     """Extract Gript fields from the stored WordPress REST JSON.
 
@@ -692,6 +726,26 @@ def feat_rte(html: str, url: str) -> dict:
     )
 
 
+def _page_author(html: str) -> str:
+    """Find the author where the page data has no NewsArticle that names one.
+
+    Args:
+        html (str): Article html.
+
+    Returns:
+        str: Author's name, or ''.
+
+    """
+    if name := unescape(meta_content(html, 'author')):
+        return name
+    # The Ditch calls its articles Article, not NewsArticle.
+    for node in jsonld_nodes(html):
+        if node.get('@type') == 'Article' and node.get('author'):
+            return unescape(author_name(node['author']))
+    box = AUTHOR_BOX_RE.search(html)
+    return _detag(box[1]) if box else ''
+
+
 def feat_page(html: str, url: str) -> dict:
     """Extract fields from the page outlets added after the capstone.
 
@@ -709,7 +763,7 @@ def feat_page(html: str, url: str) -> dict:
     is_wire, wire_match = _wire(body_raw)
 
     return _features(
-        author=author or unescape(meta_content(html, 'author')),
+        author=author or _page_author(html),
         date_iso=date_iso,
         date_src=date_src,
         section=folders[0] if folders else 'news',
@@ -767,6 +821,9 @@ EXTRACT = {
     'the_ditch': feat_page,
 }
 # Outlets stored as WordPress API JSON rather than as pages.
+# Pages in archive.db, from the full crawl.
+EXTRACT_ARCHIVE = {**EXTRACT, 'irish_examiner': feat_examiner_byline}
+
 EXTRACT_API = {
     'gript': feat_gript,
     'the_liberal': feat_liberal_api,
@@ -774,13 +831,51 @@ EXTRACT_API = {
 }
 
 
+# ---------- AUTHOR CODES ----------
+def read_author_key(folder: Path) -> bytes:
+    """Read the secret used to make author codes, creating it the first time.
+
+    Without it, anyone could find a code's author by trying names. It stays in data/,
+    which is gitignored.
+
+    Args:
+        folder (Path): Folder holding the key.
+
+    Returns:
+        bytes: The key.
+
+    """
+    path = folder / 'author_key'
+    if not path.exists():
+        path.write_bytes(secrets.token_bytes(32))
+    return path.read_bytes()
+
+
+def author_code(name: str, key: bytes) -> str:
+    """Replace an author's name with a code. The same name always gets the same one.
+
+    Args:
+        name (str): Author's name.
+        key (bytes): Secret from read_author_key.
+
+    Returns:
+        str: Ten-character code, or '' if there is no name.
+
+    """
+    plain = ' '.join(name.split()).casefold()
+    if not plain:
+        return ''
+    return hashlib.blake2s(plain.encode(), key=key, digest_size=5).hexdigest()
+
+
 # ---------- DATABASE RECORDING ----------
-def _row_record(row: tuple, today: str = TODAY) -> dict:
+def _row_record(row: tuple, today: str = TODAY, author_key: bytes = b'') -> dict:
     """Build one record from a (id, outlet, url, curl, feed, status, raw) row.
 
     Args:
         row (tuple): Features of one row.
         today (str, optional): Snapshot date. Defaults to TODAY.
+        author_key (bytes, optional): Writes a code in place of each author's name.
 
     Returns:
         dict: Complete record to output.
@@ -799,8 +894,10 @@ def _row_record(row: tuple, today: str = TODAY) -> dict:
         return record
     try:
         # Pages from scrape --all are compressed.
-        html = zlib.decompress(raw).decode() if isinstance(raw, bytes) else raw
-        extract = (EXTRACT_API if feed == 'wp-rest' else EXTRACT)[outlet]
+        full_crawl = isinstance(raw, bytes)
+        html = zlib.decompress(raw).decode() if full_crawl else raw
+        pages = EXTRACT_ARCHIVE if full_crawl else EXTRACT
+        extract = (EXTRACT_API if feed == 'wp-rest' else pages)[outlet]
         features = extract(html, curl or aurl)
     except Exception as exc:  # noqa: BLE001
         record['parse_error'] = type(exc).__name__
@@ -812,7 +909,11 @@ def _row_record(row: tuple, today: str = TODAY) -> dict:
         published_date=features['date_iso'],
         date_src=features['date_src'],
         period=period_of(features['date_iso'], today),
-        author=features['author'],
+        author=(
+            author_code(features['author'], author_key)
+            if author_key
+            else features['author']
+        ),
         section=features['section'],
         is_wire=features['is_wire'],
         wire_match=features['wire_match'],
@@ -828,7 +929,11 @@ def _row_record(row: tuple, today: str = TODAY) -> dict:
 
 
 def worker(
-    worker_id: int, db: Path = DB, out_dir: Path = OUT_DIR, today: str = TODAY
+    worker_id: int,
+    db: Path = DB,
+    out_dir: Path = OUT_DIR,
+    today: str = TODAY,
+    author_key: bytes = b'',
 ) -> int:
     """Parse the id-stripe id %% N_WORKERS == worker_id into part_<worker_id>.csv.
 
@@ -837,6 +942,7 @@ def worker(
         db (Path, optional): Database to read. Defaults to DB.
         out_dir (Path, optional): Folder for the part files. Defaults to OUT_DIR.
         today (str, optional): Snapshot date. Defaults to TODAY.
+        author_key (bytes, optional): Writes a code in place of each author's name.
 
     Returns:
         int: Remaining parts.
@@ -884,7 +990,7 @@ def worker(
                 f'WHERE a.id IN ({placeholders})'
             )
             for db_row in cursor.execute(query, chunk):
-                write.writerow(_row_record(db_row, today))
+                write.writerow(_row_record(db_row, today, author_key))
                 num += 1
             fh.flush()
 
@@ -918,13 +1024,16 @@ def merge_parts(out_dir: Path = OUT_DIR) -> Path:
     return merged
 
 
-def main(db: Path = DB, out_dir: Path = OUT_DIR, today: str = TODAY) -> int:
+def main(
+    db: Path = DB, out_dir: Path = OUT_DIR, today: str = TODAY, author_key: bytes = b''
+) -> int:
     """Run the parse pass across all workers and merge to parsed_all.csv.
 
     Args:
         db (Path, optional): Database to read. Defaults to DB.
         out_dir (Path, optional): Folder to write into. Defaults to OUT_DIR.
         today (str, optional): Snapshot date. Defaults to TODAY.
+        author_key (bytes, optional): Writes a code in place of each author's name.
 
     Returns:
         int: Complete or complete run.
@@ -934,7 +1043,11 @@ def main(db: Path = DB, out_dir: Path = OUT_DIR, today: str = TODAY) -> int:
 
     with Pool(N_WORKERS) as pool:
         remaining = pool.starmap(
-            worker, [(worker_id, db, out_dir, today) for worker_id in range(N_WORKERS)]
+            worker,
+            [
+                (worker_id, db, out_dir, today, author_key)
+                for worker_id in range(N_WORKERS)
+            ],
         )
     total_remaining = sum(remaining)
 

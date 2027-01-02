@@ -2,7 +2,7 @@
 
 python -m postprocess          the sampled corpus: parse, then curate
 python -m postprocess --all    every article from scrape --all: parse only, into
-                               data/archive/parsed_all.csv
+                               data/archive/parsed_all.csv, with authors as codes
 """
 
 import argparse
@@ -11,7 +11,7 @@ import sys
 from datetime import UTC, datetime
 
 from .curate import main as curator_main
-from .parse import ARCHIVE_DB, ARCHIVE_DIR
+from .parse import ARCHIVE_DB, ARCHIVE_DIR, read_author_key
 from .parse import main as parser_main
 
 # LOGGING
@@ -39,7 +39,8 @@ def main(argv: list[str] | None = None) -> int:
     if parser.parse_args(argv).all:
         # Articles dated after today are out of range, as in the capstone's snapshot.
         today = datetime.now(UTC).date().isoformat()
-        return parser_main(ARCHIVE_DB, ARCHIVE_DIR, today)
+        key = read_author_key(ARCHIVE_DIR)
+        return parser_main(ARCHIVE_DB, ARCHIVE_DIR, today, key)
     parser_main()
     curator_main()
     return 0

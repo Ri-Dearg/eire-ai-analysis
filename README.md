@@ -97,10 +97,10 @@ python -m crawl --check     # try every live site in about a minute, saving noth
 python -m crawl             # list every article: data/archive/<outlet>_inventory.csv
 python -m scrape --all      # fetch them all: data/archive/archive.db
 python -m scrape --status   # progress and time left
-python -m postprocess --all # extract the text: data/archive/parsed_all.csv
+python -m postprocess --all # extract the text, with authors as codes: data/archive/parsed_all.csv
 ```
 
-Each stage resumes where it stopped. The crawl and scrape obey robots.txt, wait 4 to 6 seconds between requests to a site, and leave a site alone when it refuses. Pages are fetched in a fixed random order, so a part-finished run is still a random sample. Subscriber-only articles are not kept. Some sites only give an article's month or quarter in advance, and the inventory's `precision` column says so. BreakingNews.ie's sitemap runs from July 2020 to 1 September 2026, so its later articles are not listed yet. Curation is not run on the full set yet, because it depends on how articles are selected.
+Each stage resumes where it stopped. The crawl and scrape obey robots.txt, wait 4 to 6 seconds between requests to a site, and leave a site alone when it refuses. Pages are fetched in a fixed random order, so a part-finished run is still a random sample. Subscriber-only articles are not kept. The Burkean's site fails for the crawler, so its articles come from the earliest copies saved by the [Internet Archive](https://web.archive.org), and `source_feed` records when each was saved. Some sites only give an article's month or quarter in advance, and the inventory's `precision` column says so. BreakingNews.ie's sitemap runs from July 2020 to 1 September 2026, so its later articles are not listed yet. Curation is not run on the full set yet, because it depends on how articles are selected.
 
 ## The Dashboard
 
