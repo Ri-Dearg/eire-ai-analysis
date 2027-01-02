@@ -19,6 +19,7 @@ from crawl.outlets import Outlet, add_outlet_option, chosen
 
 from .archive import create_db, scrape_pages, scrape_wordpress, status
 from .scrape import main as scrape_sample
+from .web_archive import WEB_ARCHIVE
 
 if TYPE_CHECKING:
     from collections import Counter
@@ -95,7 +96,19 @@ def main(argv: list[str] | None = None) -> int:
             return scrape_wordpress(outlet, client, args.limit)
         return scrape_pages(outlet, client, args.limit, core_only=args.core_only)
 
-    return int(run_each(outlets, job) > 0)
+    def site(outlet: Outlet) -> str:
+        """Choose where to read an outlet's articles.
+
+        Args:
+            outlet (Outlet): Outlet to fetch.
+
+        Returns:
+            str: Root of the outlet's own site or of the Internet Archive.
+
+        """
+        return WEB_ARCHIVE if outlet.web_archive else outlet.base_url
+
+    return int(run_each(outlets, job, site) > 0)
 
 
 if __name__ == '__main__':

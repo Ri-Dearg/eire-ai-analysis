@@ -76,6 +76,8 @@ class Outlet:
         section (Callable[[str], str] | None): Reads the section from a URL.
         subscriber_only (Callable[[str], bool] | None): True if a page's HTML says the
             article is for subscribers only. Its content is then not kept.
+        web_archive (bool): True if the site fails for the crawler, so that articles are
+            read from the Internet Archive's saved copies.
 
     """
 
@@ -88,6 +90,7 @@ class Outlet:
     date_source: str = ''
     section: Callable[[str], str] | None = None
     subscriber_only: Callable[[str], bool] | None = None
+    web_archive: bool = False
 
 
 def _path_parts(url: str) -> list[str]:
@@ -237,7 +240,8 @@ OUTLETS: dict[str, Outlet] = {
             date_source='sitemap',
             section=_first_segment,
         ),
-        # A WordPress site too, but its API gives this crawler only 504 errors.
+        # A WordPress site too, but its API and most article pages give the crawler only
+        # 504 errors.
         Outlet(
             slug='the_burkean',
             base_url='https://www.theburkean.ie',
@@ -246,6 +250,7 @@ OUTLETS: dict[str, Outlet] = {
             sub_sitemap_re=re.compile(r'/sitemap-\d+\.xml$'),
             article_re=_THE_BURKEAN_ARTICLE_RE,
             date_source='url',
+            web_archive=True,
         ),
         Outlet(
             slug='the_ditch',

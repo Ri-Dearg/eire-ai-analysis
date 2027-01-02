@@ -185,12 +185,18 @@ class PoliteClient:
         return None
 
 
-def run_each(outlets: list[Outlet], job: Callable[[Outlet, PoliteClient], object]) -> int:
+def run_each(
+    outlets: list[Outlet],
+    job: Callable[[Outlet, PoliteClient], object],
+    site: Callable[[Outlet], str] = lambda outlet: outlet.base_url,
+) -> int:
     """Run a job for several outlets at once, one thread and one session per site.
 
     Args:
         outlets (list[Outlet]): Outlets to run.
         job (Callable[[Outlet, PoliteClient], object]): Work to do for each.
+        site (Callable[[Outlet], str], optional): Gives the root of the site to read an
+            outlet from. Defaults to the outlet's own.
 
     Returns:
         int: How many outlets stopped with a problem.
@@ -209,7 +215,7 @@ def run_each(outlets: list[Outlet], job: Callable[[Outlet, PoliteClient], object
 
         """
         try:
-            result = job(outlet, PoliteClient(outlet.base_url, stop))
+            result = job(outlet, PoliteClient(site(outlet), stop))
         except SiteUnavailableError as err:
             logger.error('%s stopped: %s', outlet.slug, err)  # noqa: TRY400
             return False

@@ -24,6 +24,7 @@ from crawl.inventory import ARCHIVE_DIR, Inventory
 from crawl.wordpress import POSTS_PER_REQUEST, walk_posts
 from scrape.gript_rest import _REST_FIELDS, _is_premium
 from scrape.scrape import DB_PATH, _canonic_url, _outlet_id
+from scrape.web_archive import find_copies, saved_time
 
 if TYPE_CHECKING:
     import requests
@@ -62,7 +63,8 @@ class Page(NamedTuple):
     Attributes:
         content (str): Page HTML, or one WordPress post as JSON.
         final_url (str): URL after redirects.
-        source_feed (str): How the article was found. 'wp-rest' means JSON content.
+        source_feed (str): How the article was found. 'wp-rest' means JSON content, and
+            'web-archive' is followed by when the copy was saved.
         fetched_date (str): ISO timestamp, or '' for now.
 
     """
@@ -305,7 +307,7 @@ def _save_html(
 def _record(
     conn: sqlite3.Connection,
     outlet: Outlet,
-    canonical: str,
+    article: Article,
     resp: requests.Response | None,
 ) -> str:
     """Save the result of one page request.
@@ -313,7 +315,7 @@ def _record(
     Args:
         conn (sqlite3.Connection): Connection to the archive.
         outlet (Outlet): Outlet settings.
-        canonical (str): Canonical form of the listed URL.
+        article (Article): The listed article.
         resp (requests.Response | None): The response, or None if there was none.
 
     Returns:
@@ -321,8 +323,12 @@ def _record(
 
     """
     oid = _outlet_id(conn, outlet.slug)
+    canonical = _canonic_url(article.url)
     if resp is not None and resp.status_code == HTTP_OK:
         page = Page(resp.text, resp.url, outlet.method)
+        if outlet.web_archive:
+            source = f'web-archive {saved_time(resp.url)}'
+            page = Page(resp.text, article.url, source)
         return _save_html(conn, outlet, oid, canonical, page)
     status = None if resp is None else resp.status_code
     reason = 'gone' if status in GONE_STATUSES else 'failed'
@@ -358,16 +364,26 @@ def scrape_pages(
         waiting = _waiting(conn, outlet, core_only=core_only)
         _reuse_capstone_pages(conn, outlet, waiting)
         logger.info('%s: %d articles to fetch', outlet.slug, len(waiting))
-        for canonical, article in islice(waiting.items(), limit):
-            if not client.allowed(article.url):
+        queue = dict(islice(waiting.items(), limit))
+        addresses = {article.url: article.url for article in queue.values()}
+        if outlet.web_archive:
+            addresses = find_copies(client, addresses)
+        for canonical, article in queue.items():
+            address = addresses.get(article.url)
+            if address is None:
+                # Tried again on the next run, in case a copy has been saved by then.
+                _skip(conn, _outlet_id(conn, outlet.slug), canonical, 'failed')
+                outcomes['no saved copy'] += 1
+                continue
+            if not client.allowed(address):
                 _skip(conn, _outlet_id(conn, outlet.slug), canonical, 'blocked')
                 outcomes['blocked'] += 1
                 continue
-            resp = client.get(article.url)
+            resp = client.get(address)
             # A stop signal is not the site's failure, so leave the article waiting.
             if client.stop.is_set() and resp is None:
                 break
-            outcome = _record(conn, outlet, canonical, resp)
+            outcome = _record(conn, outlet, article, resp)
             outcomes[outcome] += 1
             failures = failures + 1 if outcome == 'failed' else 0
             if failures >= MAX_CONSECUTIVE_FAILURES:
