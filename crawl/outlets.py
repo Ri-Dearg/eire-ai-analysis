@@ -44,8 +44,9 @@ _THE_JOURNAL_ARTICLE_RE = re.compile(
 _BREAKINGNEWS_ARTICLE_RE = re.compile(
     r'^https?://(?:www\.)?breakingnews\.ie/(?:[^/]+/)+[^/]+-\d+\.html$'
 )
+# Most sit under /articles/, the rest under a category such as /ireland/.
 _THE_BURKEAN_ARTICLE_RE = re.compile(
-    r'^https?://(?:www\.)?theburkean\.ie/articles/\d{4}/\d{2}/\d{2}/[^/]+/?$'
+    r'^https?://(?:www\.)?theburkean\.ie/[^/]+/\d{4}/\d{2}/\d{2}/[^/]+/?$'
 )
 _THE_DITCH_ARTICLE_RE = re.compile(r'^https?://(?:www\.)?ontheditch\.com/[^/]+/?$')
 
